@@ -183,3 +183,68 @@ export function sortTransactionsDesc(list, fallbackMonth = '') {
 export function generateRowId() {
   return `row_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 }
+
+const MONTH_ABBRS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/**
+ * Convert a "MMM-YYYY" month key into a sortable index (year * 12 + monthIdx), or null if invalid.
+ *
+ * @param {string} key
+ * @returns {number|null}
+ */
+export function monthKeyToIndex(key) {
+  const match = String(normalizeMonthKey(key) || '').match(/^([A-Za-z]{3})-(\d{4})$/);
+  if (!match) return null;
+  const monthIdx = MONTH_ABBRS.indexOf(match[1].toLowerCase());
+  if (monthIdx === -1) return null;
+  return Number(match[2]) * 12 + monthIdx;
+}
+
+/**
+ * Convert a month index (year * 12 + monthIdx) back into "MMM-YYYY".
+ *
+ * @param {number} index
+ * @returns {string}
+ */
+export function indexToMonthKey(index) {
+  const year = Math.floor(index / 12);
+  const abbr = MONTH_ABBRS[index % 12];
+  return `${abbr.charAt(0).toUpperCase()}${abbr.slice(1)}-${year}`;
+}
+
+/**
+ * Find the latest existing month strictly before `monthKey`.
+ *
+ * @param {string} monthKey
+ * @param {string[]} existingKeys
+ * @returns {string|null}
+ */
+export function findPreviousMonthKey(monthKey, existingKeys = []) {
+  const target = monthKeyToIndex(monthKey);
+  if (target === null) return null;
+  let best = null;
+  let bestIdx = -Infinity;
+  existingKeys.forEach((k) => {
+    const idx = monthKeyToIndex(k);
+    if (idx !== null && idx < target && idx > bestIdx) {
+      best = k;
+      bestIdx = idx;
+    }
+  });
+  return best;
+}
+
+/**
+ * Suggest the month right after the latest existing month (or the current calendar month).
+ *
+ * @param {string[]} existingKeys
+ * @returns {string}
+ */
+export function suggestNextMonthKey(existingKeys = []) {
+  const indices = existingKeys.map(monthKeyToIndex).filter((i) => i !== null);
+  if (indices.length === 0) {
+    const now = new Date();
+    return indexToMonthKey(now.getFullYear() * 12 + now.getMonth());
+  }
+  return indexToMonthKey(Math.max(...indices) + 1);
+}

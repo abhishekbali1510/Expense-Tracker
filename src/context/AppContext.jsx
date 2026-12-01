@@ -16,7 +16,12 @@ import {
   saveMonthConfig,
   savePeopleConfig,
 } from '../services/gasApi';
-import { normalizeMonthKey, formatDisplayDate, sortTransactionsDesc } from '../utils/helpers';
+import {
+  normalizeMonthKey,
+  formatDisplayDate,
+  sortTransactionsDesc,
+  findPreviousMonthKey,
+} from '../utils/helpers';
 
 export const AppContext = createContext(null);
 
@@ -28,6 +33,141 @@ function normalizeConfigsMap(rawConfigs) {
     normalized[key] = { ...v, name: key };
   }
   return normalized;
+}
+
+// Formula: Remaining = Allocated + Prev/Carry - Total Spent in Section
+function computeSectionMetrics(monthConfig, monthTransactions) {
+  const metrics = {};
+  const base = monthConfig.monthlyBase || 0;
+  const percentages = monthConfig.percentages || {
+    essentials: 50,
+    savings: 30,
+    wants: 10,
+    invest: 10,
+  };
+  const prevCarries = monthConfig.prevCarries || {
+    essentials: 0,
+    savings: 0,
+    wants: 0,
+    invest: 0,
+  };
+
+  BUCKET_DEFINITIONS.forEach((def) => {
+    const key = def.key;
+    const percent = percentages[key] ?? 25;
+    const allocated = Math.round((base * percent) / 100);
+    const prevCarry = prevCarries[key] ?? 0;
+
+    const secTransactions = monthTransactions.filter((tx) => {
+      const sec = (tx.section || '').trim().toLowerCase();
+      if (sec === key) return true;
+
+      // P2P ➔ Savings Integration (Option A):
+      // Only HDFC P2P transactions draw from / restore the Savings envelope.
+      // SBI transactions are for daily UPI and do not impact the Savings bucket.
+      if (key === 'savings' && sec === 'p2p') {
+        const bank = String(tx.bankAccount || '').trim().toUpperCase();
+        if (bank !== 'HDFC') return false;
+
+        // Explicitly opted out: pure bank cashflow, does not touch budget
+        if (tx.budgetImpact === 'none') return false;
+        // Explicitly marked for savings
+        if (tx.budgetImpact === 'savings') return true;
+        // Legacy / default: include non-opening balance HDFC P2P entries
+        const isOpeningBalance =
+          tx.description === 'Previous / Opening Balance' ||
+          bank === 'NONE';
+        return !isOpeningBalance;
+      }
+
+      return false;
+    });
+
+    const spent = secTransactions.reduce((acc, curr) => {
+      const amt = Number(curr.amount) || 0;
+      return curr.flow === 'in' ? acc - amt : acc + amt;
+    }, 0);
+    const remaining = allocated + prevCarry - spent;
+
+    metrics[key] = {
+      ...def,
+      percent,
+      allocated,
+      prevCarry,
+      spent,
+      remaining,
+      transactions: secTransactions,
+    };
+  });
+
+  return metrics;
+}
+
+// Base income (monthlyBase) is credited to HDFC; every tx debits/credits its bank.
+function computeBankBalances(monthConfig, monthTransactions) {
+  const hdfcConfig = monthConfig.banks?.HDFC || { balance: 0, prevCarry: 0 };
+  const sbiConfig = monthConfig.banks?.SBI || { balance: 0, prevCarry: 0 };
+
+  const baseIncome = Number(monthConfig.monthlyBase) || 0;
+  const hdfcStartBal = Number(hdfcConfig.balance) || 0;
+  const hdfcCarry = Number(hdfcConfig.prevCarry) || 0;
+
+  const sbiStartBal = Number(sbiConfig.balance) || 0;
+  const sbiCarry = Number(sbiConfig.prevCarry) || 0;
+
+  // Monthly base income is credited to HDFC
+  let hdfcBalance = hdfcStartBal + baseIncome + hdfcCarry;
+  let sbiBalance = sbiStartBal + sbiCarry;
+
+  monthTransactions.forEach((tx) => {
+    const amt = Number(tx.amount) || 0;
+    const bank = String(tx.bankAccount || '').trim().toUpperCase();
+    const isOut = tx.flow !== 'in'; // default flow is outflow
+
+    if (bank === 'HDFC') {
+      hdfcBalance += isOut ? -amt : amt;
+    } else if (bank === 'SBI') {
+      sbiBalance += isOut ? -amt : amt;
+    }
+  });
+
+  return {
+    HDFC: {
+      name: hdfcConfig.name || 'HDFC Bank',
+      subtitle: hdfcConfig.subtitle || 'Primary & Invest',
+      balance: hdfcBalance,
+      prevCarry: hdfcCarry,
+      startingBalance: hdfcStartBal,
+    },
+    SBI: {
+      name: sbiConfig.name || 'SBI Bank',
+      subtitle: sbiConfig.subtitle || 'Daily UPI & Stocks',
+      balance: sbiBalance,
+      prevCarry: sbiCarry,
+      startingBalance: sbiStartBal,
+    },
+  };
+}
+
+/**
+ * Closing figures of a month, used as the next month's opening carry forwards:
+ * - each envelope's Remaining becomes that envelope's prevCarry
+ * - each bank's live balance becomes that bank's prevCarry
+ */
+function computeMonthClosing(monthConfig, monthTransactions) {
+  const sections = computeSectionMetrics(monthConfig, monthTransactions);
+  const banks = computeBankBalances(monthConfig, monthTransactions);
+  const prevCarries = {};
+  BUCKET_DEFINITIONS.forEach((def) => {
+    prevCarries[def.key] = sections[def.key]?.remaining ?? 0;
+  });
+  return {
+    prevCarries,
+    banks: {
+      HDFC: banks.HDFC.balance,
+      SBI: banks.SBI.balance,
+    },
+  };
 }
 
 export function AppProvider({ children }) {
@@ -313,120 +453,18 @@ export function AppProvider({ children }) {
 
   // ── Calculate Section Metrics ──
   // Formula: Remaining = Allocated + Prev/Carry - Total Spent in Section
-  const sectionMetrics = useMemo(() => {
-    const metrics = {};
-    const base = currentMonthData.monthlyBase || 0;
-    const percentages = currentMonthData.percentages || {
-      essentials: 50,
-      savings: 30,
-      wants: 10,
-      invest: 10,
-    };
-    const prevCarries = currentMonthData.prevCarries || {
-      essentials: 0,
-      savings: 0,
-      wants: 0,
-      invest: 0,
-    };
-
-    BUCKET_DEFINITIONS.forEach((def) => {
-      const key = def.key;
-      const percent = percentages[key] ?? 25;
-      const allocated = Math.round((base * percent) / 100);
-      const prevCarry = prevCarries[key] ?? 0;
-
-      const secTransactions = currentMonthTransactions.filter((tx) => {
-        const sec = (tx.section || '').trim().toLowerCase();
-        if (sec === key) return true;
-
-        // P2P ➔ Savings Integration (Option A):
-        // Only HDFC P2P transactions draw from / restore the Savings envelope.
-        // SBI transactions are for daily UPI and do not impact the Savings bucket.
-        if (key === 'savings' && sec === 'p2p') {
-          const bank = String(tx.bankAccount || '').trim().toUpperCase();
-          if (bank !== 'HDFC') return false;
-
-          // Explicitly opted out: pure bank cashflow, does not touch budget
-          if (tx.budgetImpact === 'none') return false;
-          // Explicitly marked for savings
-          if (tx.budgetImpact === 'savings') return true;
-          // Legacy / default: include non-opening balance HDFC P2P entries
-          const isOpeningBalance =
-            tx.description === 'Previous / Opening Balance' ||
-            bank === 'NONE';
-          return !isOpeningBalance;
-        }
-
-        return false;
-      });
-
-      const spent = secTransactions.reduce((acc, curr) => {
-        const amt = Number(curr.amount) || 0;
-        return curr.flow === 'in' ? acc - amt : acc + amt;
-      }, 0);
-      const remaining = allocated + prevCarry - spent;
-
-      metrics[key] = {
-        ...def,
-        percent,
-        allocated,
-        prevCarry,
-        spent,
-        remaining,
-        transactions: secTransactions,
-      };
-    });
-
-    return metrics;
-  }, [currentMonthData, currentMonthTransactions]);
+  const sectionMetrics = useMemo(
+    () => computeSectionMetrics(currentMonthData, currentMonthTransactions),
+    [currentMonthData, currentMonthTransactions]
+  );
 
   // ── Calculate Live Bank Balances (HDFC & SBI) ──
   // Base income (monthlyBase) is added to HDFC.
   // Expenses (outflows) and deposits/refunds (inflows) dynamically debit and credit HDFC and SBI balances.
-  const liveBanks = useMemo(() => {
-    const hdfcConfig = currentMonthData.banks?.HDFC || { balance: 0, prevCarry: 0 };
-    const sbiConfig = currentMonthData.banks?.SBI || { balance: 0, prevCarry: 0 };
-
-    const baseIncome = Number(currentMonthData.monthlyBase) || 0;
-    const hdfcStartBal = Number(hdfcConfig.balance) || 0;
-    const hdfcCarry = Number(hdfcConfig.prevCarry) || 0;
-
-    const sbiStartBal = Number(sbiConfig.balance) || 0;
-    const sbiCarry = Number(sbiConfig.prevCarry) || 0;
-
-    // Monthly base income is credited to HDFC
-    let hdfcBalance = hdfcStartBal + baseIncome + hdfcCarry;
-    let sbiBalance = sbiStartBal + sbiCarry;
-
-    currentMonthTransactions.forEach((tx) => {
-      const amt = Number(tx.amount) || 0;
-      const bank = String(tx.bankAccount || '').trim().toUpperCase();
-      const isOut = tx.flow !== 'in'; // default flow is outflow
-
-      if (bank === 'HDFC') {
-        hdfcBalance += isOut ? -amt : amt;
-      } else if (bank === 'SBI') {
-        sbiBalance += isOut ? -amt : amt;
-      }
-    });
-
-    return {
-      HDFC: {
-        name: hdfcConfig.name || 'HDFC Bank',
-        subtitle: hdfcConfig.subtitle || 'Primary & Invest',
-        balance: hdfcBalance,
-        prevCarry: hdfcCarry,
-        startingBalance: hdfcStartBal,
-      },
-      SBI: {
-        name: sbiConfig.name || 'SBI Bank',
-        subtitle: sbiConfig.subtitle || 'Daily UPI & Stocks',
-        balance: sbiBalance,
-        prevCarry: sbiCarry,
-        startingBalance: sbiStartBal,
-      },
-    };
-  }, [currentMonthData, currentMonthTransactions]);
+  const liveBanks = useMemo(
+    () => computeBankBalances(currentMonthData, currentMonthTransactions),
+    [currentMonthData, currentMonthTransactions]
+  );
 
   // ── Calculate People Metrics for P2P ──
   // Respects p2pScope: 'overall' (all-time cross-month cumulative, default) or 'month' (active month only)
@@ -521,6 +559,29 @@ export function AppProvider({ children }) {
       }
     },
     [people]
+  );
+
+  // ── Carry Forward: closing figures of the month before `monthKey` ──
+  // Returns { fromMonth, prevCarries, banks: { HDFC, SBI } } or null if no earlier month exists.
+  const getCarryForward = useCallback(
+    async (monthKey) => {
+      const prevKey = findPreviousMonthKey(monthKey, Object.keys(monthsConfig));
+      if (!prevKey) return null;
+
+      const localRows = transactions.filter(
+        (tx) => tx.month && tx.month.toLowerCase() === prevKey.toLowerCase()
+      );
+      let rows = localRows;
+      // Prefer fresh rows from the sheet so the carry reflects the full previous month
+      const res = await fetchSheetExpenses(prevKey);
+      if (res.success && !res.offline && Array.isArray(res.rows)) {
+        rows = res.rows.map((tx) => ({ ...tx, month: prevKey }));
+      }
+
+      const closing = computeMonthClosing(monthsConfig[prevKey], rows);
+      return { fromMonth: prevKey, ...closing };
+    },
+    [monthsConfig, transactions]
   );
 
   // ── Month Management (Syncs to Google Sheets "Config" Tab) ──
@@ -790,6 +851,7 @@ export function AppProvider({ children }) {
     deletePerson,
     addMonth,
     updateCurrentMonthConfig,
+    getCarryForward,
     transactions: currentMonthTransactions,
     sectionMetrics,
     peopleMetrics,

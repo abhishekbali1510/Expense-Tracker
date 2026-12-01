@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useApp } from '../../hooks';
-import { formatCurrency } from '../../utils/helpers';
+import { formatCurrency, monthKeyToIndex, suggestNextMonthKey } from '../../utils/helpers';
 
 export default function MonthConfigModal() {
   const {
@@ -11,6 +11,7 @@ export default function MonthConfigModal() {
     currentMonthData,
     updateCurrentMonthConfig,
     addMonth,
+    getCarryForward,
     theme,
     setTheme,
   } = useApp();
@@ -40,7 +41,7 @@ export default function MonthConfigModal() {
   });
 
   // Add Month State
-  const [newMonthName, setNewMonthName] = useState('Nov-2026');
+  const [newMonthName, setNewMonthName] = useState(() => suggestNextMonthKey(availableMonths));
   const [newMonthBase, setNewMonthBase] = useState('');
   const [newPercentages, setNewPercentages] = useState({
     essentials: 50,
@@ -60,6 +61,82 @@ export default function MonthConfigModal() {
     sbiBalance: '',
     sbiCarry: '0',
   });
+
+  // Carry-forward status: { state: 'idle' | 'loading' | 'done' | 'none', fromMonth }
+  const [newCarryInfo, setNewCarryInfo] = useState({ state: 'idle', fromMonth: '' });
+  const [editCarryInfo, setEditCarryInfo] = useState({ state: 'idle', fromMonth: '' });
+
+  // Suggest the next month name each time the modal opens
+  useEffect(() => {
+    if (isMonthConfigModalOpen) {
+      setNewMonthName(suggestNextMonthKey(availableMonths));
+      setEditCarryInfo({ state: 'idle', fromMonth: '' });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMonthConfigModalOpen]);
+
+  // Auto-fill carry forwards from the previous month's closing figures
+  useEffect(() => {
+    if (!isMonthConfigModalOpen || activeTab !== 'add') return;
+    if (monthKeyToIndex(newMonthName) === null) {
+      setNewCarryInfo({ state: 'idle', fromMonth: '' });
+      return;
+    }
+    let cancelled = false;
+    setNewCarryInfo({ state: 'loading', fromMonth: '' });
+    const timer = setTimeout(async () => {
+      const carry = await getCarryForward(newMonthName.trim());
+      if (cancelled) return;
+      if (!carry) {
+        setNewCarryInfo({ state: 'none', fromMonth: '' });
+        return;
+      }
+      setNewPrevCarries(carry.prevCarries);
+      setNewBanks((p) => ({
+        ...p,
+        hdfcBalance: p.hdfcBalance === '' ? '0' : p.hdfcBalance,
+        sbiBalance: p.sbiBalance === '' ? '0' : p.sbiBalance,
+        hdfcCarry: String(carry.banks.HDFC),
+        sbiCarry: String(carry.banks.SBI),
+      }));
+      setNewCarryInfo({ state: 'done', fromMonth: carry.fromMonth });
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // getCarryForward identity changes on every sync; only re-run on name/tab/open changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMonthConfigModalOpen, activeTab, newMonthName]);
+
+  const handlePullCarryForEdit = async () => {
+    setEditCarryInfo({ state: 'loading', fromMonth: '' });
+    const carry = await getCarryForward(activeMonth);
+    if (!carry) {
+      setEditCarryInfo({ state: 'none', fromMonth: '' });
+      return;
+    }
+    setPrevCarries(carry.prevCarries);
+    setEditBanks((p) => ({ ...p, hdfcCarry: carry.banks.HDFC, sbiCarry: carry.banks.SBI }));
+    setEditCarryInfo({ state: 'done', fromMonth: carry.fromMonth });
+  };
+
+  const renderCarryNote = (info) => {
+    if (info.state === 'loading') {
+      return <p className="text-[10px] text-slate-500 dark:text-slate-400">Calculating previous month closing…</p>;
+    }
+    if (info.state === 'done') {
+      return (
+        <p className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+          ✓ Auto-filled from {info.fromMonth} closing balances
+        </p>
+      );
+    }
+    if (info.state === 'none') {
+      return <p className="text-[10px] text-slate-500 dark:text-slate-400">No earlier month found — enter manually.</p>;
+    }
+    return null;
+  };
 
   useEffect(() => {
     if (isMonthConfigModalOpen) {
@@ -82,12 +159,78 @@ export default function MonthConfigModal() {
         });
       }
     }
-  }, [isMonthConfigModalOpen, hasMonths, currentMonthData]);
+    // Initialise only when the modal opens or the active month changes — NOT on every
+    // background sync (which replaces currentMonthData and would reset the tab / form).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMonthConfigModalOpen, activeMonth]);
 
   if (!isMonthConfigModalOpen) return null;
 
   const totalPercent = Object.values(percentages).reduce((a, b) => a + Number(b || 0), 0);
   const totalNewPercent = Object.values(newPercentages).reduce((a, b) => a + Number(b || 0), 0);
+
+  // Live per-section estimate: Allocated (base × %) + Carry Forward = Total Available
+  const renderEstimate = (base, pcts, carries) => {
+    const baseNum = Number(base) || 0;
+    const rows = ['essentials', 'savings', 'wants', 'invest'].map((sec) => {
+      const pct = Number(pcts[sec]) || 0;
+      const alloc = Math.round((baseNum * pct) / 100);
+      const carry = Number(carries[sec]) || 0;
+      return { sec, pct, alloc, carry, total: alloc + carry };
+    });
+    const grand = rows.reduce(
+      (acc, r) => ({ alloc: acc.alloc + r.alloc, carry: acc.carry + r.carry, total: acc.total + r.total }),
+      { alloc: 0, carry: 0, total: 0 }
+    );
+    const carryClass = (v) =>
+      v < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-600 dark:text-slate-300';
+
+    return (
+      <div>
+        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
+          Budget Estimate (₹)
+        </label>
+        <div className="space-y-1.5">
+          {rows.map((r) => (
+            <div
+              key={r.sec}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 px-3 py-2"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold capitalize text-slate-900 dark:text-white">
+                  {r.sec} <span className="font-medium text-slate-500 dark:text-slate-400">({r.pct}%)</span>
+                </span>
+                <span
+                  className={`text-sm font-extrabold ${
+                    r.total < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {formatCurrency(r.total)}
+                </span>
+              </div>
+              <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                {formatCurrency(r.alloc)} allocated{' '}
+                <span className={carryClass(r.carry)}>
+                  {r.carry < 0 ? '−' : '+'} {formatCurrency(Math.abs(r.carry))} carry
+                </span>
+              </div>
+            </div>
+          ))}
+          <div className="flex items-center justify-between rounded-xl bg-sky-500/10 border border-sky-500/30 px-3 py-2">
+            <div>
+              <div className="text-xs font-bold text-slate-900 dark:text-white">Total</div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                {formatCurrency(grand.alloc)} + {formatCurrency(grand.carry)} carry
+              </div>
+            </div>
+            <span className="text-sm font-extrabold text-sky-600 dark:text-sky-400">
+              {formatCurrency(grand.total)}
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   const handleSaveCurrentMonth = (e) => {
     e.preventDefault();
@@ -352,9 +495,20 @@ export default function MonthConfigModal() {
 
               {/* Carry Forwards */}
               <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
-                  Previous Month Carry Forward (₹)
-                </label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                    Previous Month Carry Forward (₹)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handlePullCarryForEdit}
+                    disabled={editCarryInfo.state === 'loading'}
+                    className="rounded-lg bg-slate-200 dark:bg-slate-800 px-2 py-1 text-[10px] font-bold text-sky-700 dark:text-sky-400 hover:bg-slate-300 dark:hover:bg-slate-700 disabled:opacity-50"
+                  >
+                    ↻ Pull from previous month
+                  </button>
+                </div>
+                <div className="mb-1.5">{renderCarryNote(editCarryInfo)}</div>
                 <div className="grid grid-cols-2 gap-2">
                   {['essentials', 'savings', 'wants', 'invest'].map((sec) => (
                     <div key={sec} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-2">
@@ -374,6 +528,8 @@ export default function MonthConfigModal() {
                   ))}
                 </div>
               </div>
+
+              {renderEstimate(editBase, percentages, prevCarries)}
 
               <button
                 type="submit"
@@ -397,6 +553,7 @@ export default function MonthConfigModal() {
                   onChange={(e) => setNewMonthName(e.target.value)}
                   className="mt-1 w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-sky-500"
                 />
+                <div className="mt-1">{renderCarryNote(newCarryInfo)}</div>
               </div>
 
               {/* Base Income */}
@@ -527,6 +684,8 @@ export default function MonthConfigModal() {
                   ))}
                 </div>
               </div>
+
+              {renderEstimate(newMonthBase, newPercentages, newPrevCarries)}
 
               <button
                 type="submit"
