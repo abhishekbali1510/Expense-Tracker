@@ -41,6 +41,8 @@ import {
   formatDisplayDate,
   sortTransactionsDesc,
   findPreviousMonthKey,
+  getTransferPartnerId,
+  findTransferPartner,
 } from '../utils/helpers';
 
 export const AppContext = createContext(null);
@@ -237,7 +239,7 @@ export function AppProvider({ children }) {
     isOpen: false,
     mode: 'add', // 'add' | 'edit'
     defaultSection: 'essentials',
-    defaultPerson: 'Vivek',
+    defaultPerson: '',
     editingExpense: null,
   });
 
@@ -707,7 +709,7 @@ export function AppProvider({ children }) {
       isOpen: true,
       mode: 'add',
       defaultSection: section.toLowerCase(),
-      defaultPerson: person || 'Vivek',
+      defaultPerson: person || '',
       editingExpense: null,
     });
   }, []);
@@ -717,7 +719,7 @@ export function AppProvider({ children }) {
       isOpen: true,
       mode: 'edit',
       defaultSection: expense.section?.toLowerCase() || 'essentials',
-      defaultPerson: expense.person || 'Vivek',
+      defaultPerson: expense.person || '',
       editingExpense: expense,
     });
   }, []);
@@ -753,11 +755,24 @@ export function AppProvider({ children }) {
         addPerson(expenseData.person);
       }
 
+      // A transfer half edited into a normal expense: its other half must go too,
+      // otherwise the other bank keeps a credit/debit with no counterpart
+      const orphanedPartner =
+        isEdit &&
+        String(modalState.editingExpense.section || '').toLowerCase() === 'transfer' &&
+        String(savedRecord.section || '').toLowerCase() !== 'transfer'
+          ? findTransferPartner(modalState.editingExpense, transactions)
+          : null;
+      if (orphanedPartner) delete savedRecord.transferPairId;
+
       setTransactions((prev) => {
+        const withoutPartner = orphanedPartner
+          ? prev.filter((item) => item.id !== orphanedPartner.id)
+          : prev;
         if (isEdit) {
-          return prev.map((item) => (item.id === savedRecord.id ? savedRecord : item));
+          return withoutPartner.map((item) => (item.id === savedRecord.id ? savedRecord : item));
         }
-        return [savedRecord, ...prev];
+        return [savedRecord, ...withoutPartner];
       });
 
       closeModal();
@@ -766,66 +781,102 @@ export function AppProvider({ children }) {
         sheetName: savedRecord.month || activeMonth,
         tx: savedRecord,
       });
+      if (orphanedPartner) {
+        enqueue({
+          type: 'deleteExpense',
+          sheetName: orphanedPartner.month || activeMonth,
+          rowId: orphanedPartner.id,
+        });
+      }
     },
-    [activeMonth, modalState, closeModal, addPerson]
+    [activeMonth, modalState, transactions, closeModal, addPerson]
   );
 
   // ── Save Bidirectional Self Transfer (HDFC ⇄ SBI) ──
+  // Adding creates an out/in pair. Editing an existing pair rewrites both halves in place
+  // (same row IDs, so the sheet rows are updated, not duplicated). Editing a non-transfer
+  // row, or a legacy single-row transfer, into a transfer replaces it with a new pair.
   const saveTransfer = useCallback(
     async ({ date, fromBank, toBank, amount, description }) => {
-      const now = Date.now();
-      const rand = Math.random().toString(36).substring(2, 6);
-      const pairId = `xfer_${now}_${rand}`;
+      const editing =
+        modalState.mode === 'edit' && modalState.editingExpense ? modalState.editingExpense : null;
       const desc = description?.trim() || `Self Transfer: ${fromBank} ➔ ${toBank}`;
       const amt = Math.abs(Number(amount));
       const formattedDate = date ? formatDisplayDate(date) : formatDisplayDate(new Date());
 
-      // Row 1: Outflow debit from source bank
-      const outRecord = {
-        id: `tx_${now}_out_${rand}`,
+      // Reuse the pair's IDs when editing a pattern-based transfer; otherwise mint new ones
+      const isPairEdit =
+        editing &&
+        String(editing.section || '').toLowerCase() === 'transfer' &&
+        getTransferPartnerId(editing.id);
+      let outId;
+      let inId;
+      let pairId;
+      if (isPairEdit) {
+        const ids = [editing.id, getTransferPartnerId(editing.id)];
+        outId = ids.find((i) => /_out_/i.test(i));
+        inId = ids.find((i) => /_in_/i.test(i));
+        pairId = editing.transferPairId || outId.replace(/^tx_(\d+)_out_/i, 'xfer_$1_');
+      } else {
+        const now = Date.now();
+        const rand = Math.random().toString(36).substring(2, 6);
+        outId = `tx_${now}_out_${rand}`;
+        inId = `tx_${now}_in_${rand}`;
+        pairId = `xfer_${now}_${rand}`;
+      }
+      const month = (editing && editing.month) || activeMonth;
+
+      const base = {
         transferPairId: pairId,
         date: formattedDate,
-        month: activeMonth,
+        month,
         section: 'transfer',
         description: desc,
         amount: amt,
-        bankAccount: fromBank,
-        flow: 'out',
         person: '',
+        budgetImpact: '',
       };
+      // Row 1: Outflow debit from source bank · Row 2: Inflow credit to destination bank
+      const outRecord = { ...base, id: outId, bankAccount: fromBank, flow: 'out' };
+      const inRecord = { ...base, id: inId, bankAccount: toBank, flow: 'in' };
 
-      // Row 2: Inflow credit to destination bank
-      const inRecord = {
-        id: `tx_${now}_in_${rand}`,
-        transferPairId: pairId,
-        date: formattedDate,
-        month: activeMonth,
-        section: 'transfer',
-        description: desc,
-        amount: amt,
-        bankAccount: toBank,
-        flow: 'in',
-        person: '',
-      };
+      // Rows being replaced (non-transfer row or legacy transfer turned into a new pair)
+      const replaced = [];
+      if (editing && !isPairEdit) {
+        replaced.push(editing);
+        const legacyPartner = findTransferPartner(editing, transactions);
+        if (legacyPartner) replaced.push(legacyPartner);
+      }
+      const removeIds = new Set([outId, inId, ...replaced.map((r) => r.id)]);
 
-      setTransactions((prev) => [outRecord, inRecord, ...prev]);
+      setTransactions((prev) => [
+        outRecord,
+        inRecord,
+        ...prev.filter((t) => !removeIds.has(t.id)),
+      ]);
       closeModal();
-      enqueue({ type: 'upsertExpense', sheetName: activeMonth, tx: outRecord });
-      enqueue({ type: 'upsertExpense', sheetName: activeMonth, tx: inRecord });
+      enqueue({ type: 'upsertExpense', sheetName: month, tx: outRecord });
+      enqueue({ type: 'upsertExpense', sheetName: month, tx: inRecord });
+      replaced.forEach((row) =>
+        enqueue({ type: 'deleteExpense', sheetName: row.month || activeMonth, rowId: row.id })
+      );
     },
-    [activeMonth, closeModal]
+    [activeMonth, modalState, transactions, closeModal]
   );
 
   // ── Delete Expense (With Transfer Pairing support) ──
   const deleteExpense = useCallback(
     async (id) => {
       // Resolve the rows (and their month tabs) from current state *before* updating it,
-      // including the other leg of a paired transfer.
+      // including the other half of a self-transfer (found via its row ID, so this also
+      // works after a reload, when rows come back from the sheet without transferPairId).
       const target = transactions.find((item) => item.id === id);
-      const pairId = target?.transferPairId;
-      const rowsToDelete = pairId
-        ? transactions.filter((item) => item.id === id || item.transferPairId === pairId)
-        : [target || { id, month: activeMonth }];
+      const partner =
+        target && String(target.section || '').toLowerCase() === 'transfer'
+          ? findTransferPartner(target, transactions)
+          : null;
+      const rowsToDelete = [target || { id, month: activeMonth }];
+      if (partner) rowsToDelete.push(partner);
       const idsToDelete = new Set(rowsToDelete.map((r) => r.id));
 
       setTransactions((prev) => prev.filter((item) => !idsToDelete.has(item.id)));

@@ -59,6 +59,10 @@ $$\text{SBI Available} = \text{SBI StartBal} + \text{SBI PrevCarry} + \sum \text
 * **Self-Transfers**:
   * HDFC ➔ SBI: Appears as Outflow from HDFC and Inflow into SBI.
   * SBI ➔ HDFC: Appears as Outflow from SBI and Inflow into HDFC.
+  * **How the two rows are linked**: they share a timestamp and random suffix in their Row IDs: `tx_<time>_out_<rand>` (debit) and `tx_<time>_in_<rand>` (credit). `getTransferPartnerId()` / `findTransferPartner()` in `src/utils/helpers.js` derive one from the other. The IDs are stored in the sheet, so the link survives reloads and other devices. (`transferPairId` is also set locally, but it isn't saved to the sheet, so it's only a fallback.)
+  * **Edit**: editing either row rewrites **both** rows in place (same IDs → sheet rows updated, never duplicated). Changing direction swaps the banks on both rows.
+  * **Delete**: deleting either row deletes both.
+  * **Changing section**: a transfer row edited into a normal expense deletes its other half; a normal expense (or a legacy single-row transfer) edited into a transfer is replaced by a new pair.
 
 ---
 
@@ -192,15 +196,18 @@ The service worker precaches only the app shell. **Apps Script responses are int
    * The user uses **SBI exclusively for small UPI daily spends** and **HDFC for primary capital/savings**.
    * When lending large amounts to friends/family, the funds leave HDFC and should temporarily deplete the Savings envelope.
    * If a transaction is done from SBI, it must **never** touch the Savings envelope.
-2. **The "None (Cash)" Bank Option**:
+2. **P2P Person Selection**:
+   * There is no hard-coded default person. The Add form preselects the requested person only if they're in the people list, otherwise the first person; an empty list shows "Select a person…".
+   * The dropdown always contains its current value, so the person shown is the person saved. Saving a P2P entry without a person is blocked and switches to "+ New Person".
+3. **The "None (Cash)" Bank Option**:
    * In P2P lending, sometimes an adjustment, waiver, or opening debt entry needs to be recorded without withdrawing cash from HDFC or SBI.
    * Choosing **`None (Cash)`** updates the person's net balance without debiting any bank account or budget envelope.
-3. **Small Historical Sheet Discrepancy**:
+4. **Small Historical Sheet Discrepancy**:
    * The legacy spreadsheet's "sum of remaining envelopes" differed by a few rupees from the cashflow math, caused by odd-rupee P2P transfers in the month before migration.
    * It was reconciled by adjusting the HDFC Prev Carry of the first migrated month, so small differences against the legacy sheet before that month are expected.
-4. **SBI Passbook Sign Convention in Legacy Sheets**:
+5. **SBI Passbook Sign Convention in Legacy Sheets**:
    * In the legacy spreadsheet, SBI credits were entered as negative values. In this app, incoming money is cleanly normalized with `flow: 'in'` (positive credit).
-5. **PWA Scrollbar Fix**:
+6. **PWA Scrollbar Fix**:
    * Tailwind CSS v4 requires `-ms-overflow-style: none !important; scrollbar-width: none !important;` and `::-webkit-scrollbar { display: none !important; }` defined under `.no-scrollbar` in [`src/index.css`](file:///c:/Users/LENOVO/Desktop/Abhishek/Projects/Expense%20Tracker/src/index.css). Standard Tailwind `[&::-webkit-scrollbar]:hidden` is invalid CSS.
 
 ---

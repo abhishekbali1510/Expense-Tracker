@@ -12,7 +12,8 @@ export default function AddEditModal() {
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState('');
   const [bankAccount, setBankAccount] = useState('HDFC');
-  const [person, setPerson] = useState('Vivek');
+  const [person, setPerson] = useState('');
+  const [personError, setPersonError] = useState('');
   const [isCustomPerson, setIsCustomPerson] = useState(false);
   const [customPersonName, setCustomPersonName] = useState('');
   const [flow, setFlow] = useState('out'); // 'in' (received) or 'out' (given)
@@ -27,9 +28,10 @@ export default function AddEditModal() {
         setDescription(editingExpense.description || '');
         setAmount(editingExpense.amount ? String(editingExpense.amount) : '');
         setBankAccount(editingExpense.bankAccount || 'HDFC');
-        setPerson(editingExpense.person || defaultPerson || 'Vivek');
+        setPerson(editingExpense.person || defaultPerson || people[0] || '');
         setFlow(editingExpense.flow || 'out');
         setIsCustomPerson(false);
+        setPersonError('');
 
         const defaultImp = editingExpense.budgetImpact
           ? editingExpense.budgetImpact
@@ -40,10 +42,18 @@ export default function AddEditModal() {
           : 'none';
         setBudgetImpact(defaultImp);
 
+        // Direction of an existing transfer: from this half's bank and flow
+        // (out of HDFC / into SBI = HDFC ➔ SBI), with the legacy single-row format as fallback
+        const bank = String(editingExpense.bankAccount || '').toUpperCase();
         if (editingExpense.bankAccount === 'SBI' && editingExpense.person === 'HDFC') {
           setTransferDir('HDFC_TO_SBI');
         } else if (editingExpense.bankAccount === 'HDFC' && editingExpense.person === 'SBI') {
           setTransferDir('SBI_TO_HDFC');
+        } else if (bank === 'HDFC' || bank === 'SBI') {
+          const fromBank = editingExpense.flow === 'in' ? (bank === 'HDFC' ? 'SBI' : 'HDFC') : bank;
+          setTransferDir(fromBank === 'HDFC' ? 'HDFC_TO_SBI' : 'SBI_TO_HDFC');
+        } else {
+          setTransferDir('HDFC_TO_SBI');
         }
       } else {
         const initialSec = defaultSection?.toLowerCase() || 'essentials';
@@ -52,7 +62,13 @@ export default function AddEditModal() {
         setDescription(initialSec === 'transfer' ? 'Self Transfer (HDFC ➔ SBI)' : '');
         setAmount('');
         setBankAccount('HDFC');
-        setPerson(defaultPerson || (people[0] || 'Vivek'));
+        // Preselect the requested person only if they exist, so the dropdown always shows
+        // the person that will actually be saved
+        const knownDefault = people.find(
+          (p) => p.toLowerCase() === String(defaultPerson || '').trim().toLowerCase()
+        );
+        setPerson(knownDefault || people[0] || '');
+        setPersonError('');
         setFlow('out');
         setTransferDir('HDFC_TO_SBI');
         setBudgetImpact('savings');
@@ -84,10 +100,15 @@ export default function AddEditModal() {
 
     let finalPerson = person;
     if (section === 'p2p') {
-      if (isCustomPerson && customPersonName.trim()) {
+      if (isCustomPerson) {
         finalPerson = customPersonName.trim();
-        addPerson(finalPerson);
       }
+      if (!finalPerson) {
+        setIsCustomPerson(true);
+        setPersonError('Choose a person or add a new one.');
+        return;
+      }
+      if (isCustomPerson) addPerson(finalPerson);
     }
 
     saveExpense({
@@ -304,15 +325,26 @@ export default function AddEditModal() {
                 ) : (
                   <select
                     value={person}
-                    onChange={(e) => setPerson(e.target.value)}
+                    onChange={(e) => {
+                      setPerson(e.target.value);
+                      setPersonError('');
+                    }}
                     className="mt-1 w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-white outline-none focus:border-sky-500"
                   >
+                    {/* The current value is always an option, so what's shown is what's saved */}
+                    {!person && <option value="">Select a person…</option>}
+                    {person && !people.includes(person) && <option value={person}>{person}</option>}
                     {people.map((p) => (
                       <option key={p} value={p}>
                         {p}
                       </option>
                     ))}
                   </select>
+                )}
+                {personError && (
+                  <p role="alert" className="mt-1 text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                    {personError}
+                  </p>
                 )}
               </div>
 

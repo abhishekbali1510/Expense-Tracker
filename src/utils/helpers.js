@@ -175,6 +175,46 @@ export function sortTransactionsDesc(list, fallbackMonth = '') {
   });
 }
 
+const TRANSFER_ID_RE = /^tx_(\d+)_(out|in)_([a-z0-9]+)$/i;
+
+/**
+ * Row ID of the other half of a self-transfer, derived from the shared ID pattern
+ * `tx_<time>_out_<rand>` / `tx_<time>_in_<rand>`. The pattern survives the round trip
+ * through Google Sheets, unlike `transferPairId`, which is only kept locally.
+ *
+ * @param {string} id
+ * @returns {string|null}
+ */
+export function getTransferPartnerId(id) {
+  const match = String(id || '').match(TRANSFER_ID_RE);
+  if (!match) return null;
+  const [, time, leg, rand] = match;
+  return `tx_${time}_${leg.toLowerCase() === 'out' ? 'in' : 'out'}_${rand}`;
+}
+
+/**
+ * Find the other half of a self-transfer in a list of transactions.
+ * Matches by the ID pattern first, then by a locally stored `transferPairId`.
+ *
+ * @param {object} tx
+ * @param {Array} transactions
+ * @returns {object|null}
+ */
+export function findTransferPartner(tx, transactions) {
+  if (!tx) return null;
+  const partnerId = getTransferPartnerId(tx.id);
+  if (partnerId) {
+    const byId = transactions.find((t) => t.id === partnerId);
+    if (byId) return byId;
+  }
+  if (tx.transferPairId) {
+    return (
+      transactions.find((t) => t.transferPairId === tx.transferPairId && t.id !== tx.id) || null
+    );
+  }
+  return null;
+}
+
 /**
  * Generate a unique row ID for Google Sheets synchronization.
  *
