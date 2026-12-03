@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useApp } from '../../hooks';
 import { formatCurrency, monthKeyToIndex, suggestNextMonthKey } from '../../utils/helpers';
+import { isBackendConfigured } from '../../services/gasApi';
 
 export default function MonthConfigModal() {
   const {
@@ -14,6 +15,8 @@ export default function MonthConfigModal() {
     getCarryForward,
     theme,
     setTheme,
+    isLocked,
+    lockDevice,
   } = useApp();
 
   const hasMonths = availableMonths.length > 0 && Boolean(activeMonth);
@@ -336,6 +339,29 @@ export default function MonthConfigModal() {
             </button>
           </div>
         </div>
+
+        {/* Access key (only when a Google Sheet backend is configured and unlocked) */}
+        {isBackendConfigured && !isLocked && (
+          <div className="flex-none px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Access Key</span>
+            <button
+              type="button"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    'Forget the access key on this device? You will need to enter it again to sync.'
+                  )
+                ) {
+                  lockDevice();
+                  setIsMonthConfigModalOpen(false);
+                }
+              }}
+              className="rounded-lg bg-slate-200 dark:bg-slate-800 px-3 py-1 text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-slate-300 dark:hover:bg-slate-700"
+            >
+              🔒 Forget on this device
+            </button>
+          </div>
+        )}
 
         {/* Tab Toggle */}
         <div className="flex-none p-2 bg-slate-100 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 flex gap-2">

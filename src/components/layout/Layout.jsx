@@ -1,5 +1,7 @@
 import { Outlet } from 'react-router-dom';
+import { useApp } from '../../hooks';
 import Header from './Header.jsx';
+import AccessGate from './AccessGate.jsx';
 import BottomNav from './BottomNav.jsx';
 import AddEditModal from '../modals/AddEditModal.jsx';
 import MonthConfigModal from '../modals/MonthConfigModal.jsx';
@@ -12,6 +14,8 @@ import BankLedgerModal from '../modals/BankLedgerModal.jsx';
  * - Desktop (>= md): Full-width dashboard with top header navigation, clean padding, generous spacing.
  */
 export default function Layout() {
+  const { isLocked } = useApp();
+
   return (
     <div className="h-[100dvh] md:h-screen w-full flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden select-none transition-colors duration-200">
       {/* 1. Header (Responsive desktop navbar & clean mobile header) */}
@@ -19,7 +23,7 @@ export default function Layout() {
 
       {/* 2. Main Viewport */}
       <main className="flex-1 min-h-0 w-full px-3.5 sm:px-6 lg:px-8 py-2.5 md:py-4 overflow-hidden flex flex-col">
-        <Outlet />
+        {isLocked ? <AccessGate /> : <Outlet />}
       </main>
 
       {/* 3. Mobile Bottom Navigation Bar (Hidden on desktop md+) */}

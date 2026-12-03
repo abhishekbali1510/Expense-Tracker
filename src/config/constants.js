@@ -40,4 +40,6 @@ export const LS_KEYS = {
   THEME: 'et_theme_v3',
   P2P_SCOPE: 'et_p2p_scope_v3',
   GAS_URL_OVERRIDE: 'et_gas_url',
+  API_TOKEN: 'et_api_token',
+  OUTBOX: 'et_outbox_v1',
 };

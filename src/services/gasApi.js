@@ -1,12 +1,51 @@
 /**
  * Google Apps Script Web App API Service
  *
- * Communicates with the serverless Google Sheets backend using clean REST/JSON
- * payloads formatted for the human-readable ledger columns:
- * Row ID | Date | Section | Description | Bank Account | Amount
+ * Communicates with the serverless Google Sheets backend using REST/JSON payloads
+ * formatted for the human-readable ledger columns:
+ * Row ID | Date | Section | Description | Bank Account | Amount | Flow | Person | Budget Impact
+ *
+ * Every request carries the per-device access key (see getApiToken). The backend rejects
+ * requests without a valid key with `{ code: 'UNAUTHORIZED' }`, surfaced here as
+ * `{ success: false, authRequired: true }`.
  */
+import { LS_KEYS } from '../config/constants';
 
 const GAS_URL = import.meta.env.VITE_GAS_WEBAPP_URL || '';
+
+/** True when a real Apps Script URL is configured (otherwise the app runs local-only). */
+export const isBackendConfigured = Boolean(GAS_URL) && !GAS_URL.includes('YOUR_DEPLOYMENT_ID');
+
+// ── Access key (stored per device, never bundled into the build) ──
+export function getApiToken() {
+  try {
+    return localStorage.getItem(LS_KEYS.API_TOKEN) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setApiToken(token) {
+  try {
+    if (token) localStorage.setItem(LS_KEYS.API_TOKEN, token);
+    else localStorage.removeItem(LS_KEYS.API_TOKEN);
+  } catch {
+    // Storage unavailable: the key lives only for this session's requests
+  }
+}
+
+const AUTH_REQUIRED = Object.freeze({
+  success: false,
+  authRequired: true,
+  error: 'Access key required',
+});
+
+function normalizeResponse(data) {
+  if (data && data.code === 'UNAUTHORIZED') {
+    return { ...data, success: false, authRequired: true };
+  }
+  return { success: true, ...data };
+}
 
 /**
  * Format a transaction row into the standardized Google Sheet ledger structure.
@@ -30,21 +69,24 @@ export function formatRowForSheet(item) {
 
 /**
  * Execute a POST request against the Google Apps Script Web App.
- * Uses Content-Type: text/plain;charset=utf-8 and redirect: "follow" for GAS compatibility.
+ * Uses Content-Type: text/plain;charset=utf-8 (no CORS preflight) and redirect: "follow".
  *
- * @param {string} action - 'addExpense' | 'updateExpense' | 'deleteExpense' | 'syncAll'
+ * @param {string} action
  * @param {object} payload - Action-specific payload
- * @returns {Promise<{success: boolean, message?: string, data?: any}>}
+ * @param {string} [tokenOverride] - Key to use instead of the stored one
+ * @returns {Promise<{success: boolean, authRequired?: boolean, offline?: boolean, error?: string}>}
  */
-export async function postToGAS(action, payload = {}) {
-  if (!GAS_URL || GAS_URL.includes('YOUR_DEPLOYMENT_ID')) {
-    console.info(`[GAS Offline Mode] Action: ${action}`, payload);
+export async function postToGAS(action, payload = {}, tokenOverride) {
+  if (!isBackendConfigured) {
     return {
       success: true,
       offline: true,
       message: 'Saved locally. Google Apps Script Web App URL not configured yet.',
     };
   }
+
+  const token = tokenOverride ?? getApiToken();
+  if (!token) return AUTH_REQUIRED;
 
   try {
     const res = await fetch(GAS_URL, {
@@ -55,6 +97,7 @@ export async function postToGAS(action, payload = {}) {
       },
       body: JSON.stringify({
         action,
+        token,
         timestamp: new Date().toISOString(),
         ...payload,
       }),
@@ -64,35 +107,66 @@ export async function postToGAS(action, payload = {}) {
       throw new Error(`HTTP Error from GAS: ${res.status} ${res.statusText}`);
     }
 
-    const data = await res.json();
-    return { success: true, ...data };
+    return normalizeResponse(await res.json());
   } catch (err) {
     console.warn(`[GAS Sync Warning] Failed to reach Google Sheets (${action}):`, err);
     return {
       success: false,
-      offline: true,
+      network: true,
       error: err.message,
     };
   }
 }
 
 /**
- * Sync an individual expense row to the active monthly sheet tab (e.g., "Nov-2026").
+ * Execute a GET request against the Apps Script Web App.
+ *
+ * @param {object} params - Query parameters (action, sheetName, …)
+ * @param {object} emptyResult - Shape returned for local-only mode and on failure
+ * @param {string} [tokenOverride]
+ */
+async function getFromGAS(params, emptyResult, tokenOverride) {
+  if (!isBackendConfigured) {
+    return { success: true, offline: true, ...emptyResult };
+  }
+
+  const token = tokenOverride ?? getApiToken();
+  if (!token) return { ...emptyResult, ...AUTH_REQUIRED };
+
+  try {
+    const url = new URL(GAS_URL);
+    Object.entries({ ...params, token }).forEach(([k, v]) => url.searchParams.set(k, v));
+
+    const res = await fetch(url.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+      cache: 'no-store',
+    });
+
+    if (!res.ok) throw new Error(`GAS GET ${params.action} failed: ${res.status}`);
+    return { ...emptyResult, ...normalizeResponse(await res.json()) };
+  } catch (err) {
+    console.warn(`[GAS Fetch Warning] ${params.action} failed:`, err);
+    return { ...emptyResult, success: false, network: true, error: err.message };
+  }
+}
+
+/**
+ * Insert or replace an expense row (by Row ID) in a monthly sheet tab (e.g., "Nov-2026").
+ * Idempotent on the server, so it is safe to retry.
  *
  * @param {string} tabName - Target sheet tab name (e.g. "Nov-2026")
  * @param {object} expense - Transaction item
- * @param {string} [mode='add'] - 'add' or 'update'
  */
-export async function syncExpenseToSheet(tabName, expense, mode = 'add') {
-  const rowData = formatRowForSheet(expense);
-  return postToGAS(mode === 'edit' ? 'updateExpense' : 'addExpense', {
+export async function upsertExpenseToSheet(tabName, expense) {
+  return postToGAS('upsertExpense', {
     sheetName: tabName,
-    row: rowData,
+    row: formatRowForSheet(expense),
   });
 }
 
 /**
- * Remove an expense row from the active sheet tab by its Row ID.
+ * Remove an expense row from a sheet tab by its Row ID (idempotent on the server).
  *
  * @param {string} tabName
  * @param {string} rowId
@@ -109,77 +183,24 @@ export async function deleteExpenseFromSheet(tabName, rowId) {
  *
  * @param {string} tabName
  */
-export async function fetchSheetExpenses(tabName) {
-  if (!GAS_URL || GAS_URL.includes('YOUR_DEPLOYMENT_ID')) {
-    return { success: true, offline: true, rows: [] };
-  }
-
-  try {
-    const url = new URL(GAS_URL);
-    url.searchParams.set('action', 'getExpenses');
-    url.searchParams.set('sheetName', tabName);
-
-    const res = await fetch(url.toString(), {
-      method: 'GET',
-      redirect: 'follow',
-    });
-
-    if (!res.ok) throw new Error(`GAS GET failed: ${res.status}`);
-    return await res.json();
-  } catch (err) {
-    console.warn(`[GAS Fetch Warning] Error fetching sheet "${tabName}":`, err);
-    return { success: false, error: err.message, rows: [] };
-  }
+export function fetchSheetExpenses(tabName) {
+  return getFromGAS({ action: 'getExpenses', sheetName: tabName }, { rows: [] });
 }
 
 /**
  * Fetch all monthly configurations from the "Config" sheet tab (doGet).
+ *
+ * @param {string} [tokenOverride] - Used to validate a newly entered access key
  */
-export async function fetchAllConfigs() {
-  if (!GAS_URL || GAS_URL.includes('YOUR_DEPLOYMENT_ID')) {
-    return { success: true, offline: true, configs: {}, people: [] };
-  }
-
-  try {
-    const url = new URL(GAS_URL);
-    url.searchParams.set('action', 'getConfigs');
-
-    const res = await fetch(url.toString(), {
-      method: 'GET',
-      redirect: 'follow',
-    });
-
-    if (!res.ok) throw new Error(`GAS GET configs failed: ${res.status}`);
-    return await res.json();
-  } catch (err) {
-    console.warn('[GAS Fetch Warning] Error fetching Config tab:', err);
-    return { success: false, error: err.message, configs: {}, people: [] };
-  }
+export function fetchAllConfigs(tokenOverride) {
+  return getFromGAS({ action: 'getConfigs' }, { configs: {}, people: [] }, tokenOverride);
 }
 
 /**
  * Fetch all P2P transactions across all monthly sheet tabs (doGet).
  */
-export async function fetchAllP2PExpenses() {
-  if (!GAS_URL || GAS_URL.includes('YOUR_DEPLOYMENT_ID')) {
-    return { success: true, offline: true, rows: [] };
-  }
-
-  try {
-    const url = new URL(GAS_URL);
-    url.searchParams.set('action', 'getAllP2P');
-
-    const res = await fetch(url.toString(), {
-      method: 'GET',
-      redirect: 'follow',
-    });
-
-    if (!res.ok) throw new Error(`GAS GET getAllP2P failed: ${res.status}`);
-    return await res.json();
-  } catch (err) {
-    console.warn('[GAS Fetch Warning] Error fetching all P2P:', err);
-    return { success: false, error: err.message, rows: [] };
-  }
+export function fetchAllP2PExpenses() {
+  return getFromGAS({ action: 'getAllP2P' }, { rows: [] });
 }
 
 /**

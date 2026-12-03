@@ -54,3 +54,13 @@ pnpm-debug.log*
 .vercel
 .netlify
 .cache/
+
+# ──────────────────────────────────────────────
+# Personal financial data — never commit
+# ──────────────────────────────────────────────
+live_expenses.json
+Expense Manager.html
+*.export.json
+
+# Local review notes
+CODE_REVIEW.md

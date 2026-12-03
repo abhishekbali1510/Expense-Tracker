@@ -1,4 +1,13 @@
-import { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useMemo,
+  useCallback,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
 import {
   DEFAULT_ACTIVE_MONTH,
   INITIAL_MONTHS_CONFIG,
@@ -8,14 +17,25 @@ import {
 } from '../config/budgetConfig';
 import { LS_KEYS } from '../config/constants';
 import {
-  syncExpenseToSheet,
-  deleteExpenseFromSheet,
   fetchSheetExpenses,
   fetchAllConfigs,
   fetchAllP2PExpenses,
-  saveMonthConfig,
-  savePeopleConfig,
+  isBackendConfigured,
+  getApiToken,
+  setApiToken,
 } from '../services/gasApi';
+import {
+  enqueue,
+  subscribe as subscribeOutbox,
+  getSnapshot as getOutboxSnapshot,
+  getLastWriteAt,
+  overlayPendingRows,
+  getPendingDeleteIds,
+  getPendingConfigs,
+  getPendingPeople,
+  retryNow as retryOutbox,
+  sameSheet,
+} from '../sync/outbox';
 import {
   normalizeMonthKey,
   formatDisplayDate,
@@ -24,6 +44,16 @@ import {
 } from '../utils/helpers';
 
 export const AppContext = createContext(null);
+
+const isBankName = (p) => ['HDFC', 'SBI'].includes(String(p).trim().toUpperCase());
+const cleanPeopleList = (list) => (Array.isArray(list) ? list : []).filter((p) => p && !isBankName(p));
+
+/** Server configs with any not-yet-synced local config edits applied on top. */
+function mergeServerConfigs(serverConfigs) {
+  const pending = getPendingConfigs();
+  const pendingByName = Object.fromEntries(Object.values(pending).map((c) => [c.name, c]));
+  return normalizeConfigsMap({ ...serverConfigs, ...pendingByName });
+}
 
 function normalizeConfigsMap(rawConfigs) {
   const normalized = {};
@@ -225,9 +255,26 @@ export function AppProvider({ children }) {
   }, [p2pScope]);
 
   // ── Sync & Loading Status ──
-  const [syncStatus, setSyncStatus] = useState('idle'); // 'idle' | 'syncing' | 'synced' | 'error'
+  // Writes go through the persistent outbox (src/sync/outbox.js); reads through refreshFromSheet.
+  const outbox = useSyncExternalStore(subscribeOutbox, getOutboxSnapshot);
+  const [refreshState, setRefreshState] = useState('idle'); // 'idle' | 'syncing' | 'ok' | 'error'
   const [isInitialLoading, setIsInitialLoading] = useState(true);
-  const lastMutationRef = useRef(0);
+  // Access key: required whenever a backend is configured and this device has no key yet
+  const [authRequired, setAuthRequired] = useState(() => isBackendConfigured && !getApiToken());
+  const isLocked = authRequired || outbox.authBlocked;
+
+  // 'local'   – no backend configured, data lives only on this device
+  // 'locked'  – access key missing or rejected
+  // 'syncing' – writes or a foreground refresh in progress
+  // 'pending' – unsynced changes waiting for retry (see pendingCount / syncError)
+  // 'error'   – last refresh from the sheet failed
+  // 'synced'  – everything on this device is saved to the sheet
+  let syncStatus = 'synced';
+  if (!isBackendConfigured) syncStatus = 'local';
+  else if (isLocked) syncStatus = 'locked';
+  else if (outbox.flushing || refreshState === 'syncing') syncStatus = 'syncing';
+  else if (outbox.pending > 0) syncStatus = 'pending';
+  else if (refreshState === 'error') syncStatus = 'error';
 
   // ── Theme State ('dark' | 'light') ──
   const [theme, setTheme] = useState(() => {
@@ -260,62 +307,65 @@ export function AppProvider({ children }) {
     localStorage.setItem(LS_KEYS.TRANSACTIONS, JSON.stringify(transactions));
   }, [transactions]);
 
-  // ── Initial Load: Fetch Month Configurations from Google Sheets "Config" Tab ──
-  useEffect(() => {
-    let mounted = true;
-    async function loadInitialConfigs() {
-      const [res, p2pRes] = await Promise.all([
-        fetchAllConfigs(),
-        fetchAllP2PExpenses(),
-      ]);
-      if (!mounted) return;
-      if (res.success && !res.offline && res.configs) {
-        const cleanConfigs = normalizeConfigsMap(res.configs);
-        setMonthsConfig(cleanConfigs);
-        const monthKeys = Object.keys(cleanConfigs);
-        setActiveMonthState((prev) => {
-          const normPrev = normalizeMonthKey(prev);
-          if (normPrev && cleanConfigs[normPrev]) return normPrev;
-          return monthKeys[0] || '';
-        });
-        if (Array.isArray(res.people)) {
-          const cleanPeople = res.people.filter(
-            (p) => p && !['HDFC', 'SBI'].includes(String(p).trim().toUpperCase())
-          );
-          setPeople(cleanPeople);
-        }
-      }
-      if (p2pRes && p2pRes.success && Array.isArray(p2pRes.rows) && p2pRes.rows.length > 0) {
-        const normalizedP2P = p2pRes.rows.map((tx) => ({
-          ...tx,
-          date: formatDisplayDate(tx.date),
-        }));
-        setTransactions((prev) => {
-          const existingIds = new Set(prev.map((t) => t.id));
-          const newRows = normalizedP2P.filter((r) => !existingIds.has(r.id));
-          return [...newRows, ...prev];
-        });
-      }
-      setIsInitialLoading(false);
+  // Apply server configs + people, keeping any local edits that are still waiting to sync
+  const applyServerConfigs = useCallback((cfgRes) => {
+    const cleanConfigs = mergeServerConfigs(cfgRes.configs);
+    setMonthsConfig(cleanConfigs);
+    const pendingPeople = getPendingPeople();
+    if (pendingPeople) {
+      setPeople(cleanPeopleList(pendingPeople));
+    } else if (Array.isArray(cfgRes.people)) {
+      setPeople(cleanPeopleList(cfgRes.people));
     }
-    loadInitialConfigs();
-    return () => {
-      mounted = false;
-    };
+    return cleanConfigs;
   }, []);
+
+  // Add P2P rows from other months that aren't known locally (skipping pending deletes)
+  const mergeP2PRows = useCallback((p2pRows) => {
+    const pendingDeletes = getPendingDeleteIds();
+    const normalizedP2P = p2pRows.map((tx) => ({ ...tx, date: formatDisplayDate(tx.date) }));
+    setTransactions((prev) => {
+      const existingIds = new Set(prev.map((t) => t.id));
+      const newRows = normalizedP2P.filter(
+        (r) => !existingIds.has(r.id) && !pendingDeletes.has(r.id)
+      );
+      return newRows.length > 0 ? [...prev, ...newRows] : prev;
+    });
+  }, []);
+
+  // ── Initial Load: Fetch Month Configurations from Google Sheets "Config" Tab ──
+  const loadInitialData = useCallback(async () => {
+    const [res, p2pRes] = await Promise.all([fetchAllConfigs(), fetchAllP2PExpenses()]);
+    if (res.authRequired || p2pRes.authRequired) {
+      setAuthRequired(true);
+      setIsInitialLoading(false);
+      return;
+    }
+    if (res.success && !res.offline && res.configs) {
+      const cleanConfigs = applyServerConfigs(res);
+      const monthKeys = Object.keys(cleanConfigs);
+      setActiveMonthState((prev) => {
+        const normPrev = normalizeMonthKey(prev);
+        if (normPrev && cleanConfigs[normPrev]) return normPrev;
+        return monthKeys[0] || '';
+      });
+    }
+    if (p2pRes.success && Array.isArray(p2pRes.rows) && p2pRes.rows.length > 0) {
+      mergeP2PRows(p2pRes.rows);
+    }
+    setIsInitialLoading(false);
+  }, [applyServerConfigs, mergeP2PRows]);
+
+  useEffect(() => {
+    loadInitialData();
+  }, [loadInitialData]);
 
   // ── Fetch Live Transactions & Configs from Google Sheets ──
   const refreshFromSheet = useCallback(
     async (targetMonth = activeMonth, { silent = false } = {}) => {
-      if (!targetMonth) {
-        if (!silent) setSyncStatus('idle');
-        return;
-      }
-      if (silent && Date.now() - lastMutationRef.current < 4000) {
-        return;
-      }
+      if (!targetMonth || !isBackendConfigured) return;
       const startedAt = Date.now();
-      if (!silent) setSyncStatus('syncing');
+      if (!silent) setRefreshState('syncing');
 
       const [expRes, cfgRes, p2pRes] = await Promise.all([
         fetchSheetExpenses(targetMonth),
@@ -323,20 +373,21 @@ export function AppProvider({ children }) {
         fetchAllP2PExpenses(),
       ]);
 
-      // Avoid overwriting a newer local mutation with a stale in-flight GET
-      if (silent && lastMutationRef.current > startedAt) {
+      if (expRes.authRequired || cfgRes.authRequired || p2pRes.authRequired) {
+        setAuthRequired(true);
+        setRefreshState('idle');
+        return;
+      }
+
+      // A write happened while this GET was in flight, so its result may predate that
+      // write. Discard it; the next refresh (after the outbox drains) picks up fresh data.
+      if (getLastWriteAt() > startedAt) {
+        setRefreshState((s) => (s === 'syncing' ? 'idle' : s));
         return;
       }
 
       if (cfgRes.success && !cfgRes.offline && cfgRes.configs) {
-        const cleanConfigs = normalizeConfigsMap(cfgRes.configs);
-        setMonthsConfig(cleanConfigs);
-        if (Array.isArray(cfgRes.people)) {
-          const cleanPeople = cfgRes.people.filter(
-            (p) => p && !['HDFC', 'SBI'].includes(String(p).trim().toUpperCase())
-          );
-          setPeople(cleanPeople);
-        }
+        applyServerConfigs(cfgRes);
       }
 
       if (expRes.success && !expRes.offline && Array.isArray(expRes.rows)) {
@@ -344,21 +395,20 @@ export function AppProvider({ children }) {
           ...tx,
           date: formatDisplayDate(tx.date),
         }));
+        const isTarget = (m) => sameSheet(m, targetMonth);
+        // Rows still waiting to sync are re-applied, so a refresh never drops them
+        const monthRows = overlayPendingRows(
+          normalizedRows,
+          (op) =>
+            (op.type === 'upsertExpense' || op.type === 'deleteExpense') && isTarget(op.sheetName)
+        );
         setTransactions((prev) => {
-          const otherMonths = prev.filter(
-            (tx) => tx.month && tx.month.toLowerCase() !== targetMonth.toLowerCase()
-          );
-          // If p2pRes has rows from other months, merge them as well
-          const allMerged = [...normalizedRows, ...otherMonths];
-          if (p2pRes && p2pRes.success && Array.isArray(p2pRes.rows)) {
-            const existingIds = new Set(allMerged.map((t) => t.id));
-            const newP2PRows = p2pRes.rows
-              .filter((r) => !existingIds.has(r.id))
-              .map((tx) => ({ ...tx, date: formatDisplayDate(tx.date) }));
-            return [...allMerged, ...newP2PRows];
-          }
-          return allMerged;
+          const otherMonths = prev.filter((tx) => tx.month && !isTarget(tx.month));
+          return [...monthRows, ...otherMonths];
         });
+        if (p2pRes.success && Array.isArray(p2pRes.rows)) {
+          mergeP2PRows(p2pRes.rows);
+        }
         // Register any P2P people found in the sheet (strictly p2p section, excluding banks)
         const sheetPeople = expRes.rows
           .filter((r) => r.section && r.section.toLowerCase() === 'p2p')
@@ -381,25 +431,59 @@ export function AppProvider({ children }) {
             return next;
           });
         }
-        if (!silent) {
-          setSyncStatus('synced');
-          setTimeout(() => setSyncStatus('idle'), 2500);
-        }
-      } else if (!expRes.success) {
-        if (!silent) {
-          setSyncStatus('error');
-          setTimeout(() => setSyncStatus('idle'), 4000);
-        }
-      } else if (!silent) {
-        setSyncStatus('idle');
       }
+
+      setRefreshState(expRes.success && cfgRes.success ? 'ok' : 'error');
     },
-    [activeMonth]
+    [activeMonth, applyServerConfigs, mergeP2PRows]
   );
 
   useEffect(() => {
     refreshFromSheet(activeMonth);
   }, [activeMonth, refreshFromSheet]);
+
+  // Once all queued writes have reached the sheet, pull a fresh copy
+  const prevPendingRef = useRef(outbox.pending);
+  useEffect(() => {
+    if (prevPendingRef.current > 0 && outbox.pending === 0) {
+      refreshFromSheet(activeMonth, { silent: true });
+    }
+    prevPendingRef.current = outbox.pending;
+  }, [outbox.pending, activeMonth, refreshFromSheet]);
+
+  // ── Access key: validate against the server before storing it on this device ──
+  const unlock = useCallback(
+    async (rawKey) => {
+      const key = String(rawKey || '').trim();
+      if (!key) return { ok: false, error: 'Enter your access key.' };
+      const res = await fetchAllConfigs(key);
+      if (res.authRequired) {
+        return {
+          ok: false,
+          error:
+            res.error === 'Invalid access key'
+              ? 'That access key is not valid.'
+              : res.error || 'Access denied.',
+        };
+      }
+      if (!res.success) {
+        return { ok: false, error: 'Could not reach Google Sheets. Check your connection.' };
+      }
+      setApiToken(key);
+      setAuthRequired(false);
+      retryOutbox();
+      await loadInitialData();
+      if (activeMonth) refreshFromSheet(activeMonth);
+      return { ok: true };
+    },
+    [activeMonth, loadInitialData, refreshFromSheet]
+  );
+
+  // Forget the access key on this device (local data and queued changes are kept)
+  const lockDevice = useCallback(() => {
+    setApiToken('');
+    setAuthRequired(true);
+  }, []);
 
   // ── Auto-Sync across devices on tab focus & every 30s while visible ──
   useEffect(() => {
@@ -524,16 +608,7 @@ export function AppProvider({ children }) {
 
       const updatedPeople = [...people, trimmed];
       setPeople(updatedPeople);
-
-      setSyncStatus('syncing');
-      const res = await savePeopleConfig(updatedPeople);
-      if (res.success) {
-        setSyncStatus('synced');
-        setTimeout(() => setSyncStatus('idle'), 3000);
-      } else {
-        setSyncStatus('error');
-        setTimeout(() => setSyncStatus('idle'), 4000);
-      }
+      enqueue({ type: 'savePeople', people: updatedPeople });
     },
     [people]
   );
@@ -547,16 +622,7 @@ export function AppProvider({ children }) {
         (p) => p.toLowerCase() !== trimmed.toLowerCase()
       );
       setPeople(updatedPeople);
-
-      setSyncStatus('syncing');
-      const res = await savePeopleConfig(updatedPeople);
-      if (res.success) {
-        setSyncStatus('synced');
-        setTimeout(() => setSyncStatus('idle'), 3000);
-      } else {
-        setSyncStatus('error');
-        setTimeout(() => setSyncStatus('idle'), 4000);
-      }
+      enqueue({ type: 'savePeople', people: updatedPeople });
     },
     [people]
   );
@@ -575,7 +641,12 @@ export function AppProvider({ children }) {
       // Prefer fresh rows from the sheet so the carry reflects the full previous month
       const res = await fetchSheetExpenses(prevKey);
       if (res.success && !res.offline && Array.isArray(res.rows)) {
-        rows = res.rows.map((tx) => ({ ...tx, month: prevKey }));
+        rows = overlayPendingRows(
+          res.rows.map((tx) => ({ ...tx, month: prevKey })),
+          (op) =>
+            (op.type === 'upsertExpense' || op.type === 'deleteExpense') &&
+            sameSheet(op.sheetName, prevKey)
+        );
       }
 
       const closing = computeMonthClosing(monthsConfig[prevKey], rows);
@@ -607,16 +678,7 @@ export function AppProvider({ children }) {
       }));
       setActiveMonthState(trimmed);
       setIsMonthConfigModalOpen(false);
-
-      setSyncStatus('syncing');
-      const res = await saveMonthConfig(newConfig);
-      if (res.success) {
-        setSyncStatus('synced');
-        setTimeout(() => setSyncStatus('idle'), 3000);
-      } else {
-        setSyncStatus('error');
-        setTimeout(() => setSyncStatus('idle'), 4000);
-      }
+      enqueue({ type: 'saveConfig', config: newConfig });
     },
     []
   );
@@ -634,16 +696,7 @@ export function AppProvider({ children }) {
         ...prev,
         [activeMonth]: updatedConfig,
       }));
-
-      setSyncStatus('syncing');
-      const res = await saveMonthConfig(updatedConfig);
-      if (res.success) {
-        setSyncStatus('synced');
-        setTimeout(() => setSyncStatus('idle'), 3000);
-      } else {
-        setSyncStatus('error');
-        setTimeout(() => setSyncStatus('idle'), 4000);
-      }
+      enqueue({ type: 'saveConfig', config: updatedConfig });
     },
     [activeMonth, currentMonthData]
   );
@@ -677,12 +730,9 @@ export function AppProvider({ children }) {
     }));
   }, []);
 
-  // ── Save Expense (Optimistic + GAS Sync) ──
+  // ── Save Expense (local first, then queued for Google Sheets via the outbox) ──
   const saveExpense = useCallback(
     async (expenseData) => {
-      lastMutationRef.current = Date.now();
-      setSyncStatus('syncing');
-
       const isEdit = Boolean(modalState.mode === 'edit' && modalState.editingExpense);
       const savedRecord = isEdit
         ? {
@@ -711,26 +761,11 @@ export function AppProvider({ children }) {
       });
 
       closeModal();
-
-      // Background synchronization to Google Sheets
-      try {
-        const res = await syncExpenseToSheet(
-          savedRecord.month || activeMonth,
-          savedRecord,
-          isEdit ? 'edit' : 'add'
-        );
-        if (res.success) {
-          setSyncStatus('synced');
-          setTimeout(() => setSyncStatus('idle'), 3000);
-        } else {
-          setSyncStatus('error');
-          setTimeout(() => setSyncStatus('idle'), 4000);
-        }
-      } catch (err) {
-        console.error('Failed to sync to Google Sheet:', err);
-        setSyncStatus('error');
-        setTimeout(() => setSyncStatus('idle'), 4000);
-      }
+      enqueue({
+        type: 'upsertExpense',
+        sheetName: savedRecord.month || activeMonth,
+        tx: savedRecord,
+      });
     },
     [activeMonth, modalState, closeModal, addPerson]
   );
@@ -738,9 +773,6 @@ export function AppProvider({ children }) {
   // ── Save Bidirectional Self Transfer (HDFC ⇄ SBI) ──
   const saveTransfer = useCallback(
     async ({ date, fromBank, toBank, amount, description }) => {
-      lastMutationRef.current = Date.now();
-      setSyncStatus('syncing');
-
       const now = Date.now();
       const rand = Math.random().toString(36).substring(2, 6);
       const pairId = `xfer_${now}_${rand}`;
@@ -778,25 +810,8 @@ export function AppProvider({ children }) {
 
       setTransactions((prev) => [outRecord, inRecord, ...prev]);
       closeModal();
-
-      try {
-        const [resOut, resIn] = await Promise.all([
-          syncExpenseToSheet(activeMonth, outRecord, 'add'),
-          syncExpenseToSheet(activeMonth, inRecord, 'add'),
-        ]);
-
-        if (resOut.success && resIn.success) {
-          setSyncStatus('synced');
-          setTimeout(() => setSyncStatus('idle'), 3000);
-        } else {
-          setSyncStatus('error');
-          setTimeout(() => setSyncStatus('idle'), 4000);
-        }
-      } catch (err) {
-        console.error('Transfer sync failed:', err);
-        setSyncStatus('error');
-        setTimeout(() => setSyncStatus('idle'), 4000);
-      }
+      enqueue({ type: 'upsertExpense', sheetName: activeMonth, tx: outRecord });
+      enqueue({ type: 'upsertExpense', sheetName: activeMonth, tx: inRecord });
     },
     [activeMonth, closeModal]
   );
@@ -804,40 +819,29 @@ export function AppProvider({ children }) {
   // ── Delete Expense (With Transfer Pairing support) ──
   const deleteExpense = useCallback(
     async (id) => {
-      lastMutationRef.current = Date.now();
-      setSyncStatus('syncing');
+      // Resolve the rows (and their month tabs) from current state *before* updating it,
+      // including the other leg of a paired transfer.
+      const target = transactions.find((item) => item.id === id);
+      const pairId = target?.transferPairId;
+      const rowsToDelete = pairId
+        ? transactions.filter((item) => item.id === id || item.transferPairId === pairId)
+        : [target || { id, month: activeMonth }];
+      const idsToDelete = new Set(rowsToDelete.map((r) => r.id));
 
-      // Check if this transaction is part of a paired transfer
-      let idsToDelete = [id];
-      let targetMonth = activeMonth;
-      setTransactions((prev) => {
-        const target = prev.find((item) => item.id === id);
-        if (target?.month) {
-          targetMonth = target.month;
-        }
-        const pairId = target?.transferPairId;
-        if (pairId) {
-          const paired = prev.find((item) => item.transferPairId === pairId && item.id !== id);
-          if (paired) {
-            idsToDelete.push(paired.id);
-          }
-        }
-        return prev.filter((item) => !idsToDelete.includes(item.id));
-      });
+      setTransactions((prev) => prev.filter((item) => !idsToDelete.has(item.id)));
       closeModal();
 
-      try {
-        await Promise.all(idsToDelete.map((delId) => deleteExpenseFromSheet(targetMonth, delId)));
-        setSyncStatus('synced');
-        setTimeout(() => setSyncStatus('idle'), 3000);
-      } catch (err) {
-        console.error('Delete sync failed:', err);
-        setSyncStatus('error');
-        setTimeout(() => setSyncStatus('idle'), 4000);
-      }
+      rowsToDelete.forEach((row) =>
+        enqueue({ type: 'deleteExpense', sheetName: row.month || activeMonth, rowId: row.id })
+      );
     },
-    [activeMonth, closeModal]
+    [transactions, activeMonth, closeModal]
   );
+
+  const retrySync = useCallback(() => {
+    retryOutbox();
+    if (activeMonth) refreshFromSheet(activeMonth);
+  }, [activeMonth, refreshFromSheet]);
 
   const value = {
     activeMonth,
@@ -859,6 +863,12 @@ export function AppProvider({ children }) {
     setP2pScope,
     modalState,
     syncStatus,
+    pendingCount: outbox.pending,
+    syncError: outbox.lastError,
+    retrySync,
+    isLocked,
+    unlock,
+    lockDevice,
     isInitialLoading,
     theme,
     setTheme,

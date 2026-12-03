@@ -90,12 +90,16 @@ Expense Tracker/
     ├── context/
     │   └── AppContext.jsx    # Global financial state, sync coordinator, calculation engine
     ├── services/
-    │   └── gasApi.js         # REST client communicating with Google Apps Script Web App
+    │   └── gasApi.js         # REST client for the Apps Script Web App; attaches the access key
+    ├── sync/
+    │   └── outbox.js         # Persistent queue of unsynced writes (retry, coalescing, overlay)
     ├── utils/
     │   └── helpers.js        # Currency formatters (₹ INR), date helpers, validators
     ├── components/
     │   ├── layout/
-    │   │   ├── Layout.jsx    # App shell, sticky header with Month Picker & Sync indicator
+    │   │   ├── Layout.jsx    # App shell; shows AccessGate instead of pages while locked
+    │   │   ├── Header.jsx    # Month picker, sync indicator (unsynced count + Retry)
+    │   │   ├── AccessGate.jsx# "Enter Access Key" unlock screen
     │   │   └── BottomNav.jsx # Bottom navigation (Dashboard, P2P, Config)
     │   └── modals/
     │       ├── AddEditModal.jsx      # Unified modal for Adding/Editing Expenses & Transfers
@@ -116,25 +120,69 @@ The backend runs on Google Apps Script deployed as a Web App with access set to:
 * **Execute as**: `Me`
 * **Who has access**: `Anyone`
 
+### Access Control (Access Key)
+"Anyone" access means the Web App URL itself is public (it is compiled into the client bundle, since all `VITE_*` variables are). Data is protected by a shared **access key** instead:
+* The key is stored in the Apps Script project under **Project Settings → Script Properties → `API_TOKEN`**. It is never in `.env` or the repo.
+* Every request must carry it: POST bodies include `token`, GET requests include `?token=`. `checkAuth()` compares it in constant time.
+* Missing or wrong key → `{ success: false, code: 'UNAUTHORIZED', error }`. If no `API_TOKEN` property exists, **all requests are refused** (fails closed).
+* Client side, the key is entered once per device on the **Enter Access Key** screen (`AccessGate.jsx`). It is checked against the server (`getConfigs`) before being saved to `localStorage` (`et_api_token`). Settings → **Forget on this device** removes it.
+* Any `UNAUTHORIZED` response puts the app into the locked state (`isLocked`); cached data and queued changes are kept and sync after unlocking.
+* Rotating the key: change `API_TOKEN` in Script Properties; every device is then locked out until the new key is entered.
+
 ### Sheet Tabs:
 1. **Monthly Tabs (e.g. `Nov-2026`)**:
    | Col A | Col B | Col C | Col D | Col E | Col F | Col G | Col H | Col I |
    |---|---|---|---|---|---|---|---|---|
    | **Row ID** | **Date** | **Section** | **Description** | **Bank Account** | **Amount** | **Flow** | **Person** | **Budget Impact** |
-   | `tx_...` | `10-Nov` | `p2p` | `balance` | `SBI` | `30000` | `in` | `Neeraj (Ghar)` | `none` |
+   | `tx_...` | `10-Nov` | `p2p` | `balance` | `SBI` | `30000` | `in` | `Person A` | `none` |
 
 2. **`Config` Tab**:
-   Stores JSON strings of configurations indexed by month name (e.g. `Nov-2026`), plus a special row `__PEOPLE__` storing the counterparty list: `["Vivek", "Neeraj (Ghar)", "OD Account", ...]`.
+   One row per month (`Month`, `Monthly Base`, the four percentages, the four envelope carries, HDFC/SBI balance and carry), plus a special row `__PEOPLE__` whose second column stores the comma-separated counterparty list (e.g. `Person A, Person B`).
 
 ### API Actions:
-* **`GET ?action=getExpenses&sheetName=Nov-2026`**: Returns all rows for the month.
-* **`GET ?action=getAllConfigs`**: Returns all month configs and registered people.
-* **`GET ?action=getAllP2P`**: Returns all P2P transactions across all monthly tabs for cumulative cross-month calculations.
-* **`POST { action: 'addExpense', sheetName, row }`**: Appends row.
-* **`POST { action: 'updateExpense', sheetName, row }`**: Replaces row matching `row.rowId`.
-* **`POST { action: 'deleteExpense', sheetName, rowId }`**: Deletes row matching `rowId`.
-* **`POST { action: 'saveMonthConfig', config }`**: Writes month config to `Config` tab.
-* **`POST { action: 'savePeople', people }`**: Updates `__PEOPLE__` in `Config` tab.
+All actions require the access key (`token`), see *Access Control* above.
+* **`GET ?action=getExpenses&sheetName=Nov-2026&token=…`**: Returns all rows for the month.
+* **`GET ?action=getConfigs&token=…`**: Returns all month configs and registered people.
+* **`GET ?action=getAllP2P&token=…`**: Returns all P2P transactions across all monthly tabs for cumulative cross-month calculations.
+* **`POST { action: 'upsertExpense', token, sheetName, row }`**: Inserts the row, or replaces the row with the same `row.rowId`. **Idempotent**, so retries never duplicate. (`addExpense` / `updateExpense` are kept as aliases with the same upsert behaviour.)
+* **`POST { action: 'deleteExpense', token, sheetName, rowId }`**: Deletes the row matching `rowId`. **Idempotent**: an already-missing row returns success.
+* **`POST { action: 'saveConfig', token, config }`**: Writes month config to `Config` tab.
+* **`POST { action: 'savePeople', token, people }`**: Updates `__PEOPLE__` in `Config` tab.
+
+---
+
+## 4a. Sync Engine: Outbox & Refresh (`src/sync/outbox.js`)
+
+The app is **local-first**: every change is applied to React state (persisted in `localStorage`) immediately, then written to Google Sheets through a persistent **outbox**.
+
+### Writes (Outbox)
+* Mutations (`saveExpense`, `saveTransfer`, `deleteExpense`, `addMonth`, `updateCurrentMonthConfig`, `addPerson`, `deletePerson`) call `enqueue(op)`. Op types: `upsertExpense { sheetName, tx }`, `deleteExpense { sheetName, rowId }`, `saveConfig { config }`, `savePeople { people }`.
+* The queue is stored in `localStorage` (`et_outbox_v1`), so it survives network failures, Apps Script errors, closed tabs and reloads.
+* Ops are sent **one at a time, in order**. A failed op stays at the head of the queue and is retried with backoff (3s → 10s → 30s → 60s), on the browser `online` event, on window focus, and via the header **Retry** button. Ops are never dropped.
+* **Coalescing** (the op currently in flight is never modified):
+  * a second `upsertExpense` of the same row replaces the pending one's data;
+  * `deleteExpense` removes pending upserts of that row, then queues the delete;
+  * `saveConfig` (per month) and `savePeople` are last-write-wins.
+* An `UNAUTHORIZED` response pauses the queue (`authBlocked`) until a valid key is entered.
+* Because the server endpoints are idempotent, resending after a lost response cannot create duplicate rows.
+
+### Reads (refreshFromSheet)
+* Runs on month change, on focus/visibility, every 30s while visible, and once the outbox drains.
+* Fetched month rows are passed through `overlayPendingRows()`: pending upserts are re-applied and pending deletes removed, so **a refresh can never wipe a change that hasn't synced yet**. Pending month configs and the pending people list are re-applied the same way.
+* If any write (local enqueue or successful server write) happened after the GET started (`getLastWriteAt()`), the result is discarded as possibly stale.
+
+### Sync Status (`syncStatus` in context, shown in the header)
+| Status | Meaning |
+|---|---|
+| `local` | No Apps Script URL configured; data lives only on this device |
+| `locked` | Access key missing or rejected |
+| `syncing` | Writes in flight or a foreground refresh running |
+| `pending` | `pendingCount` changes waiting to retry (`syncError` has the reason); **Retry** shown |
+| `error` | Last refresh from the sheet failed; **Retry** shown |
+| `synced` | Everything on this device is saved to the sheet |
+
+### Offline / PWA Caching
+The service worker precaches only the app shell. **Apps Script responses are intentionally not cached** (a stale cached copy would overwrite newer data, and financial data shouldn't sit in the SW cache). `main.jsx` deletes the legacy `gas-api-cache` left by older builds. Offline reads come from `localStorage`; offline writes wait in the outbox.
 
 ---
 
@@ -142,17 +190,16 @@ The backend runs on Google Apps Script deployed as a Web App with access set to:
 
 1. **Why Only HDFC P2P Touches Savings**:
    * The user uses **SBI exclusively for small UPI daily spends** and **HDFC for primary capital/savings**.
-   * When lending large amounts to friends/family (e.g. Vivek, Neeraj), the funds leave HDFC and should temporarily deplete the Savings envelope.
+   * When lending large amounts to friends/family, the funds leave HDFC and should temporarily deplete the Savings envelope.
    * If a transaction is done from SBI, it must **never** touch the Savings envelope.
 2. **The "None (Cash)" Bank Option**:
    * In P2P lending, sometimes an adjustment, waiver, or opening debt entry needs to be recorded without withdrawing cash from HDFC or SBI.
    * Choosing **`None (Cash)`** updates the person's net balance without debiting any bank account or budget envelope.
-3. **The ₹6 Historical Sheet Discrepancy Insight**:
-   * The user's legacy spreadsheet had a discrepancy between the formula `SUM(D5:M5) = 26,128` (summing remaining category envelopes) and cashflow math.
-   * In October, odd-rupee Raja transfers (`-30001 - 30002 - 20001 - 20002 + 100000 = -6`) caused a -₹6 carry forward difference.
-   * To reconcile: HDFC Prev Carry for Nov-2026 was adjusted to `6,497` to match the old sheet's `₹26,128`.
+3. **Small Historical Sheet Discrepancy**:
+   * The legacy spreadsheet's "sum of remaining envelopes" differed by a few rupees from the cashflow math, caused by odd-rupee P2P transfers in the month before migration.
+   * It was reconciled by adjusting the HDFC Prev Carry of the first migrated month, so small differences against the legacy sheet before that month are expected.
 4. **SBI Passbook Sign Convention in Legacy Sheets**:
-   * In the legacy spreadsheet, SBI credits were entered as negative values (`-30000` for Neeraj inflow). In this app, incoming money is cleanly normalized with `flow: 'in'` (positive credit).
+   * In the legacy spreadsheet, SBI credits were entered as negative values. In this app, incoming money is cleanly normalized with `flow: 'in'` (positive credit).
 5. **PWA Scrollbar Fix**:
    * Tailwind CSS v4 requires `-ms-overflow-style: none !important; scrollbar-width: none !important;` and `::-webkit-scrollbar { display: none !important; }` defined under `.no-scrollbar` in [`src/index.css`](file:///c:/Users/LENOVO/Desktop/Abhishek/Projects/Expense%20Tracker/src/index.css). Standard Tailwind `[&::-webkit-scrollbar]:hidden` is invalid CSS.
 
@@ -166,12 +213,26 @@ The backend runs on Google Apps Script deployed as a Web App with access set to:
 npm install
 
 # 2. Configure environment
-# Ensure .env.local contains:
-VITE_GAS_WEBAPP_URL=https://script.google.com/macros/s/AKfycbyZ_Xaz8SFQejo0c9WbX82vtSrar8GfOtORsEh7mBf8bb--Cv99CREjpqVb90NFOvnJBw/exec
+# Ensure .env.local (gitignored) contains your deployment URL:
+VITE_GAS_WEBAPP_URL=https://script.google.com/macros/s/<YOUR_DEPLOYMENT_ID>/exec
 
 # 3. Start dev server
 npm run dev
 ```
+
+On first launch the app shows **Enter Access Key**; enter the `API_TOKEN` value (see below).
+
+### Backend Setup / Update (`gas/Code.gs`)
+1. Open the Google Sheet → **Extensions → Apps Script**, paste `gas/Code.gs`.
+2. **Project Settings → Script Properties → Add property**: `API_TOKEN` = a long random string (e.g. output of `openssl rand -hex 24`). Keep it in a password manager.
+3. **Deploy → Manage deployments → Edit → Version: New version → Deploy**, keeping the same deployment so the URL doesn't change.
+4. Enter the key once on each device.
+
+> Until `API_TOKEN` is set and the new version deployed, the new client can't sync (it will show *Locked* or the old server will ignore the key). Deploy the backend first.
+
+### Data Hygiene
+* Never commit sheet exports or real data. `live_expenses.json`, `Expense Manager.html` and `*.export.json` are gitignored.
+* Never put the access key, deployment URL or real names/balances in docs or code.
 
 ### Production Build & Deploy
 ```bash

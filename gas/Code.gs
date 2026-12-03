@@ -96,9 +96,70 @@ function jsonResponse(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+// ── Access control ──
+// Every request must carry the access key stored in Script Properties under API_TOKEN
+// (Project Settings → Script Properties). With no API_TOKEN set, all requests are refused.
+const API_TOKEN_PROPERTY = 'API_TOKEN';
+
+function constantTimeEquals(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// Returns null when authorized, otherwise the error response to send back.
+function checkAuth(token) {
+  const expected = PropertiesService.getScriptProperties().getProperty(API_TOKEN_PROPERTY);
+  if (!expected) {
+    return jsonResponse({
+      success: false,
+      code: 'UNAUTHORIZED',
+      error: 'Server has no API_TOKEN script property configured',
+    });
+  }
+  if (!constantTimeEquals(String(token || ''), expected)) {
+    return jsonResponse({ success: false, code: 'UNAUTHORIZED', error: 'Invalid access key' });
+  }
+  return null;
+}
+
+function findRowIndexById(sheet, rowId) {
+  const ids = sheet.getDataRange().getValues();
+  for (let i = 1; i < ids.length; i++) {
+    if (String(ids[i][0]) === String(rowId)) return i + 1;
+  }
+  return -1;
+}
+
+function expenseRowValues(r) {
+  return [
+    r.rowId, String(r.date || ''), r.section, r.description,
+    r.bankAccount, Number(r.amount) || 0, r.flow || 'out', r.person || '',
+    r.budgetImpact || ''
+  ];
+}
+
+// Insert or replace a row by its Row ID. Idempotent, so a client retrying after a lost
+// response can never create a duplicate row.
+function upsertExpenseRow(sheet, r) {
+  const rowIndex = findRowIndexById(sheet, r.rowId);
+  if (rowIndex > 0) {
+    sheet.getRange(rowIndex, 2).setNumberFormat('@');
+    sheet.getRange(rowIndex, 1, 1, EXPENSE_HEADERS.length).setValues([expenseRowValues(r)]);
+    return 'updated';
+  }
+  const values = expenseRowValues(r);
+  values[1] = "'" + values[1];
+  sheet.appendRow(values);
+  return 'added';
+}
+
 function doPost(e) {
   try {
     const data = JSON.parse(e.postData.contents);
+    const authError = checkAuth(data.token);
+    if (authError) return authError;
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const action = data.action;
 
@@ -193,42 +254,20 @@ function doPost(e) {
     // ── Monthly Expense Actions ──
     const sheet = getOrCreateSheet(ss, data.sheetName || 'Nov-2026', EXPENSE_HEADERS);
 
-    if (action === 'addExpense') {
-      const r = data.row;
-      sheet.appendRow([
-        r.rowId, "'" + String(r.date || ''), r.section, r.description,
-        r.bankAccount, Number(r.amount) || 0, r.flow || 'out', r.person || '',
-        r.budgetImpact || ''
-      ]);
-      return jsonResponse({ success: true, message: 'Row added' });
+    // addExpense / updateExpense / upsertExpense all upsert by Row ID (idempotent)
+    if (action === 'upsertExpense' || action === 'addExpense' || action === 'updateExpense') {
+      const result = upsertExpenseRow(sheet, data.row);
+      return jsonResponse({ success: true, message: 'Row ' + result });
     }
 
-    if (action === 'updateExpense') {
-      const r = data.row;
-      const rows = sheet.getDataRange().getValues();
-      for (let i = 1; i < rows.length; i++) {
-        if (String(rows[i][0]) === String(r.rowId)) {
-          sheet.getRange(i + 1, 2).setNumberFormat('@');
-          sheet.getRange(i + 1, 1, 1, EXPENSE_HEADERS.length).setValues([[
-            r.rowId, String(r.date || ''), r.section, r.description,
-            r.bankAccount, Number(r.amount) || 0, r.flow || 'out', r.person || '',
-            r.budgetImpact || ''
-          ]]);
-          return jsonResponse({ success: true, message: 'Row updated' });
-        }
-      }
-      return jsonResponse({ success: false, error: 'Row ID not found' });
-    }
-
+    // Idempotent: deleting a row that is already gone counts as success
     if (action === 'deleteExpense') {
-      const rows = sheet.getDataRange().getValues();
-      for (let i = 1; i < rows.length; i++) {
-        if (String(rows[i][0]) === String(data.rowId)) {
-          sheet.deleteRow(i + 1);
-          return jsonResponse({ success: true, message: 'Row deleted' });
-        }
+      const rowIndex = findRowIndexById(sheet, data.rowId);
+      if (rowIndex > 0) {
+        sheet.deleteRow(rowIndex);
+        return jsonResponse({ success: true, message: 'Row deleted' });
       }
-      return jsonResponse({ success: false, error: 'Row ID not found' });
+      return jsonResponse({ success: true, message: 'Row already absent' });
     }
 
     return jsonResponse({ success: false, error: 'Unknown action' });
@@ -239,6 +278,8 @@ function doPost(e) {
 
 function doGet(e) {
   try {
+    const authError = checkAuth(e.parameter.token);
+    if (authError) return authError;
     const action = e.parameter.action;
     const ss = SpreadsheetApp.getActiveSpreadsheet();
 

@@ -43,21 +43,11 @@ export default defineConfig({
         ],
       },
       workbox: {
-        // Cache strategies will be refined once API layer is built
+        // Only the app shell is precached. Google Apps Script responses are deliberately
+        // NOT cached by the service worker: a stale cached copy would overwrite newer data,
+        // and financial data should not sit in the SW cache. Offline data comes from
+        // localStorage, and offline writes from the outbox (src/sync/outbox.js).
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/script\.google\.com\/.*/i,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'gas-api-cache',
-              expiration: {
-                maxEntries: 50,
-                maxAgeSeconds: 60 * 60, // 1 hour
-              },
-            },
-          },
-        ],
       },
     }),
   ],
