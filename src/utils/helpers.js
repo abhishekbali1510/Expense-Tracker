@@ -253,6 +253,27 @@ export function indexToMonthKey(index) {
 }
 
 /**
+ * Check a name typed for a new month and convert it to the canonical "MMM-YYYY" key
+ * (e.g. "nov-2026" → "Nov-2026").
+ *
+ * @param {string} name
+ * @param {string[]} existingKeys
+ * @returns {{ key: string, error: string }} `error` is empty when the name can be used
+ */
+export function validateNewMonthName(name, existingKeys = []) {
+  const trimmed = String(name || '').trim();
+  const index = /^[A-Za-z]{3}-\d{4}$/.test(trimmed) ? monthKeyToIndex(trimmed) : null;
+  if (index === null) {
+    return { key: '', error: 'Use the format MMM-YYYY, for example Nov-2026.' };
+  }
+  const key = indexToMonthKey(index);
+  if (existingKeys.some((k) => monthKeyToIndex(k) === index)) {
+    return { key, error: `${key} already exists. Select it and use Edit to change it.` };
+  }
+  return { key, error: '' };
+}
+
+/**
  * Find the latest existing month strictly before `monthKey`.
  *
  * @param {string} monthKey

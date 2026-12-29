@@ -43,11 +43,15 @@ import {
   findPreviousMonthKey,
   getTransferPartnerId,
   findTransferPartner,
+  validateNewMonthName,
 } from '../utils/helpers';
+import { readJSON, isPlainObject } from '../utils/storage';
 
 export const AppContext = createContext(null);
 
 const isBankName = (p) => ['HDFC', 'SBI'].includes(String(p).trim().toUpperCase());
+const samePerson = (a, b) =>
+  String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 const cleanPeopleList = (list) => (Array.isArray(list) ? list : []).filter((p) => p && !isBankName(p));
 
 /** Server configs with any not-yet-synced local config edits applied on top. */
@@ -204,10 +208,9 @@ function computeMonthClosing(monthConfig, monthTransactions) {
 
 export function AppProvider({ children }) {
   // ── Months Configurations (dynamic per month) ──
-  const [monthsConfig, setMonthsConfig] = useState(() => {
-    const saved = localStorage.getItem(LS_KEYS.MONTHS_CONFIG);
-    return saved ? normalizeConfigsMap(JSON.parse(saved)) : INITIAL_MONTHS_CONFIG;
-  });
+  const [monthsConfig, setMonthsConfig] = useState(() =>
+    normalizeConfigsMap(readJSON(LS_KEYS.MONTHS_CONFIG, INITIAL_MONTHS_CONFIG, isPlainObject))
+  );
 
   // ── Active Month ──
   const [activeMonth, setActiveMonthState] = useState(() => {
@@ -216,23 +219,18 @@ export function AppProvider({ children }) {
   });
 
   // ── P2P People List ──
-  const [people, setPeople] = useState(() => {
-    const saved = localStorage.getItem(LS_KEYS.PEOPLE);
-    const initial = saved ? JSON.parse(saved) : INITIAL_PEOPLE;
-    return (Array.isArray(initial) ? initial : []).filter(
-      (p) => p && !['HDFC', 'SBI'].includes(String(p).trim().toUpperCase())
-    );
-  });
+  const [people, setPeople] = useState(() =>
+    cleanPeopleList(readJSON(LS_KEYS.PEOPLE, INITIAL_PEOPLE, Array.isArray)).filter(
+      (p) => typeof p === 'string'
+    )
+  );
 
   // ── Transactions Ledger ──
-  const [transactions, setTransactions] = useState(() => {
-    const saved = localStorage.getItem(LS_KEYS.TRANSACTIONS);
-    if (!saved) return INITIAL_TRANSACTIONS;
-    return JSON.parse(saved).map((tx) => ({
-      ...tx,
-      date: formatDisplayDate(tx.date),
-    }));
-  });
+  const [transactions, setTransactions] = useState(() =>
+    readJSON(LS_KEYS.TRANSACTIONS, INITIAL_TRANSACTIONS, Array.isArray)
+      .filter(isPlainObject)
+      .map((tx) => ({ ...tx, date: formatDisplayDate(tx.date) }))
+  );
 
   // ── Modal States ──
   const [modalState, setModalState] = useState({
@@ -411,28 +409,8 @@ export function AppProvider({ children }) {
         if (p2pRes.success && Array.isArray(p2pRes.rows)) {
           mergeP2PRows(p2pRes.rows);
         }
-        // Register any P2P people found in the sheet (strictly p2p section, excluding banks)
-        const sheetPeople = expRes.rows
-          .filter((r) => r.section && r.section.toLowerCase() === 'p2p')
-          .map((r) => r.person)
-          .filter(
-            (p) =>
-              p &&
-              typeof p === 'string' &&
-              p.trim() !== '' &&
-              !['HDFC', 'SBI'].includes(p.trim().toUpperCase())
-          );
-        if (sheetPeople.length > 0) {
-          setPeople((prev) => {
-            const next = [...prev];
-            sheetPeople.forEach((p) => {
-              if (!next.some((existing) => existing.toLowerCase() === p.trim().toLowerCase())) {
-                next.push(p.trim());
-              }
-            });
-            return next;
-          });
-        }
+        // People are NOT derived from the rows: the Config list is the only source of truth.
+        // Re-adding names found in rows would bring deleted people back on every refresh.
       }
 
       setRefreshState(expRes.success && cfgRes.success ? 'ok' : 'error');
@@ -564,7 +542,7 @@ export function AppProvider({ children }) {
 
     people.forEach((personName) => {
       const pTx = p2pTx.filter(
-        (tx) => tx.person && tx.person.toLowerCase() === personName.toLowerCase()
+        (tx) => tx.person && samePerson(tx.person, personName)
       );
 
       // Sort pTx descending (most recent first)
@@ -606,7 +584,7 @@ export function AppProvider({ children }) {
       const trimmed = name.trim();
       if (!trimmed) return;
       if (['HDFC', 'SBI'].includes(trimmed.toUpperCase())) return;
-      if (people.some((p) => p.toLowerCase() === trimmed.toLowerCase())) return;
+      if (people.some((p) => samePerson(p, trimmed))) return;
 
       const updatedPeople = [...people, trimmed];
       setPeople(updatedPeople);
@@ -615,14 +593,15 @@ export function AppProvider({ children }) {
     [people]
   );
 
+  // Removes the name from the people list only. Their transactions stay in the ledger and the
+  // sheet, so bank and Savings figures don't change, and adding the same name again brings
+  // the full history back (entries are matched by name in peopleMetrics).
   const deletePerson = useCallback(
     async (personToDelete) => {
       const trimmed = String(personToDelete || '').trim();
       if (!trimmed) return;
 
-      const updatedPeople = people.filter(
-        (p) => p.toLowerCase() !== trimmed.toLowerCase()
-      );
+      const updatedPeople = people.filter((p) => !samePerson(p, trimmed));
       setPeople(updatedPeople);
       enqueue({ type: 'savePeople', people: updatedPeople });
     },
@@ -658,13 +637,14 @@ export function AppProvider({ children }) {
   );
 
   // ── Month Management (Syncs to Google Sheets "Config" Tab) ──
+  // Refuses invalid names and months that already exist (the form shows the reason)
   const addMonth = useCallback(
     async ({ monthName, monthlyBase, percentages, prevCarries, banks }) => {
-      const trimmed = monthName.trim();
-      if (!trimmed) return;
+      const { key, error } = validateNewMonthName(monthName, Object.keys(monthsConfig));
+      if (error) return;
 
       const newConfig = {
-        name: trimmed,
+        name: key,
         monthlyBase: Number(monthlyBase) || 0,
         percentages: percentages || { essentials: 50, savings: 30, wants: 10, invest: 10 },
         prevCarries: prevCarries || { essentials: 0, savings: 0, wants: 0, invest: 0 },
@@ -676,13 +656,13 @@ export function AppProvider({ children }) {
 
       setMonthsConfig((prev) => ({
         ...prev,
-        [trimmed]: newConfig,
+        [key]: newConfig,
       }));
-      setActiveMonthState(trimmed);
+      setActiveMonthState(key);
       setIsMonthConfigModalOpen(false);
       enqueue({ type: 'saveConfig', config: newConfig });
     },
-    []
+    [monthsConfig]
   );
 
   const updateCurrentMonthConfig = useCallback(
@@ -750,8 +730,17 @@ export function AppProvider({ children }) {
             amount: Number(expenseData.amount) || 0,
           };
 
-      // If person is new and this is a P2P transaction, add them
-      if (expenseData.person && expenseData.section?.toLowerCase() === 'p2p') {
+      // If person is new and this is a P2P transaction, add them. Editing an old entry without
+      // changing its person must not bring back someone who was deleted from the list.
+      const keepsSamePerson =
+        isEdit &&
+        String(modalState.editingExpense.section || '').toLowerCase() === 'p2p' &&
+        samePerson(modalState.editingExpense.person, expenseData.person);
+      if (
+        expenseData.person &&
+        expenseData.section?.toLowerCase() === 'p2p' &&
+        !keepsSamePerson
+      ) {
         addPerson(expenseData.person);
       }
 

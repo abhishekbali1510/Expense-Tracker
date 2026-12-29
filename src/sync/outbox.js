@@ -17,6 +17,7 @@
  *   { type: 'savePeople',    people }
  */
 import { LS_KEYS } from '../config/constants';
+import { readJSON, isPlainObject } from '../utils/storage';
 import {
   upsertExpenseToSheet,
   deleteExpenseFromSheet,
@@ -26,14 +27,17 @@ import {
 
 const RETRY_DELAYS_MS = [3000, 10000, 30000, 60000];
 
+const isValidOp = (op) =>
+  isPlainObject(op) &&
+  Boolean(op.id) &&
+  ((op.type === 'upsertExpense' && isPlainObject(op.tx)) ||
+    (op.type === 'deleteExpense' && Boolean(op.rowId)) ||
+    (op.type === 'saveConfig' && isPlainObject(op.config)) ||
+    (op.type === 'savePeople' && Array.isArray(op.people)));
+
 function loadQueue() {
-  try {
-    const raw = localStorage.getItem(LS_KEYS.OUTBOX);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const saved = readJSON(LS_KEYS.OUTBOX, [], Array.isArray);
+  return saved.filter(isValidOp);
 }
 
 let queue = loadQueue();

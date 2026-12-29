@@ -98,7 +98,8 @@ Expense Tracker/
     ├── sync/
     │   └── outbox.js         # Persistent queue of unsynced writes (retry, coalescing, overlay)
     ├── utils/
-    │   └── helpers.js        # Currency formatters (₹ INR), date helpers, validators
+    │   ├── helpers.js        # Currency formatters (₹ INR), date helpers, validators
+    │   └── storage.js        # readJSON(): safe localStorage reads with a fallback
     ├── components/
     │   ├── layout/
     │   │   ├── Layout.jsx    # App shell; shows AccessGate instead of pages while locked
@@ -199,6 +200,9 @@ The service worker precaches only the app shell. **Apps Script responses are int
 2. **P2P Person Selection**:
    * There is no hard-coded default person. The Add form preselects the requested person only if they're in the people list, otherwise the first person; an empty list shows "Select a person…".
    * The dropdown always contains its current value, so the person shown is the person saved. Saving a P2P entry without a person is blocked and switches to "+ New Person".
+   * **Deleting a person removes only their name** from the people list (`__PEOPLE__`). Their entries stay in the ledger and the sheet, so bank balances and Savings don't change. Adding the same name again (case and surrounding spaces ignored) shows the full history again.
+   * The `__PEOPLE__` row is the only source of people. Names are not picked up from P2P rows, so a person typed only into a monthly tab appears once their name is added in the P2P Hub.
+   * Editing an old entry without changing its person doesn't bring a deleted person back.
 3. **The "None (Cash)" Bank Option**:
    * In P2P lending, sometimes an adjustment, waiver, or opening debt entry needs to be recorded without withdrawing cash from HDFC or SBI.
    * Choosing **`None (Cash)`** updates the person's net balance without debiting any bank account or budget envelope.
@@ -207,7 +211,13 @@ The service worker precaches only the app shell. **Apps Script responses are int
    * It was reconciled by adjusting the HDFC Prev Carry of the first migrated month, so small differences against the legacy sheet before that month are expected.
 5. **SBI Passbook Sign Convention in Legacy Sheets**:
    * In the legacy spreadsheet, SBI credits were entered as negative values. In this app, incoming money is cleanly normalized with `flow: 'in'` (positive credit).
-6. **PWA Scrollbar Fix**:
+6. **Month Settings Validation**:
+   * The four budget percentages must total exactly 100%. Save is disabled in both the Edit and Add Month forms until they do.
+   * A new month's name must be `MMM-YYYY` with a real month. It is stored in canonical form (`nov-2026` → `Nov-2026`). A month that already exists is refused; change it through Edit. The check is `validateNewMonthName()` in `helpers.js`, used by both the form and `addMonth`.
+7. **Damaged Local Data**:
+   * Saved JSON is read with `readJSON()`, which falls back to empty data instead of crashing. The next refresh reloads from the sheet.
+   * The unreadable text is copied to `<key>_corrupt` in `localStorage` for manual recovery. This matters most for the outbox (`et_outbox_v1_corrupt`), which may hold changes that never reached the sheet.
+8. **PWA Scrollbar Fix**:
    * Tailwind CSS v4 requires `-ms-overflow-style: none !important; scrollbar-width: none !important;` and `::-webkit-scrollbar { display: none !important; }` defined under `.no-scrollbar` in [`src/index.css`](file:///c:/Users/LENOVO/Desktop/Abhishek/Projects/Expense%20Tracker/src/index.css). Standard Tailwind `[&::-webkit-scrollbar]:hidden` is invalid CSS.
 
 ---

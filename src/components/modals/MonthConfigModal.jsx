@@ -1,6 +1,11 @@
 import { useState, useEffect } from 'react';
 import { useApp } from '../../hooks';
-import { formatCurrency, monthKeyToIndex, suggestNextMonthKey } from '../../utils/helpers';
+import {
+  formatCurrency,
+  monthKeyToIndex,
+  suggestNextMonthKey,
+  validateNewMonthName,
+} from '../../utils/helpers';
 import { isBackendConfigured } from '../../services/gasApi';
 
 export default function MonthConfigModal() {
@@ -169,8 +174,20 @@ export default function MonthConfigModal() {
 
   if (!isMonthConfigModalOpen) return null;
 
-  const totalPercent = Object.values(percentages).reduce((a, b) => a + Number(b || 0), 0);
-  const totalNewPercent = Object.values(newPercentages).reduce((a, b) => a + Number(b || 0), 0);
+  // Rounded to 2 decimals so splits like 33.3 + 33.3 + 33.4 aren't off by a float error
+  const sumPercent = (pcts) =>
+    Math.round(Object.values(pcts).reduce((a, b) => a + Number(b || 0), 0) * 100) / 100;
+  const totalPercent = sumPercent(percentages);
+  const totalNewPercent = sumPercent(newPercentages);
+  const isSplitValid = totalPercent === 100;
+  const isNewSplitValid = totalNewPercent === 100;
+  const { error: newMonthError } = validateNewMonthName(newMonthName, availableMonths);
+
+  const renderSplitError = (total) => (
+    <p role="alert" className="text-center text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+      The split adds up to {total}%. It must be 100% to save.
+    </p>
+  );
 
   // Live per-section estimate: Allocated (base × %) + Carry Forward = Total Available
   const renderEstimate = (base, pcts, carries) => {
@@ -237,6 +254,7 @@ export default function MonthConfigModal() {
 
   const handleSaveCurrentMonth = (e) => {
     e.preventDefault();
+    if (!isSplitValid) return;
     updateCurrentMonthConfig({
       monthlyBase: Number(editBase) || 0,
       percentages,
@@ -261,7 +279,7 @@ export default function MonthConfigModal() {
 
   const handleAddNewMonth = (e) => {
     e.preventDefault();
-    if (!newMonthName.trim()) return;
+    if (newMonthError || !isNewSplitValid) return;
 
     addMonth({
       monthName: newMonthName.trim(),
@@ -475,7 +493,7 @@ export default function MonthConfigModal() {
                   </label>
                   <span
                     className={`text-xs font-bold ${
-                      totalPercent === 100 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                      isSplitValid ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                     }`}
                   >
                     Total: {totalPercent}%
@@ -557,9 +575,11 @@ export default function MonthConfigModal() {
 
               {renderEstimate(editBase, percentages, prevCarries)}
 
+              {!isSplitValid && renderSplitError(totalPercent)}
               <button
                 type="submit"
-                className="w-full rounded-xl bg-sky-500 py-2.5 text-xs font-bold text-slate-950 shadow-lg shadow-sky-500/20 hover:bg-sky-400 active:scale-95 transition"
+                disabled={!isSplitValid}
+                className="w-full rounded-xl bg-sky-500 py-2.5 text-xs font-bold text-slate-950 shadow-lg shadow-sky-500/20 hover:bg-sky-400 active:scale-95 transition disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
               >
                 Save & Sync {activeMonth}
               </button>
@@ -579,7 +599,15 @@ export default function MonthConfigModal() {
                   onChange={(e) => setNewMonthName(e.target.value)}
                   className="mt-1 w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-sky-500"
                 />
-                <div className="mt-1">{renderCarryNote(newCarryInfo)}</div>
+                <div className="mt-1">
+                  {newMonthError ? (
+                    <p role="alert" className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                      {newMonthError}
+                    </p>
+                  ) : (
+                    renderCarryNote(newCarryInfo)
+                  )}
+                </div>
               </div>
 
               {/* Base Income */}
@@ -654,7 +682,7 @@ export default function MonthConfigModal() {
                   </label>
                   <span
                     className={`text-xs font-bold ${
-                      totalNewPercent === 100 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                      isNewSplitValid ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                     }`}
                   >
                     Total: {totalNewPercent}%
@@ -713,9 +741,11 @@ export default function MonthConfigModal() {
 
               {renderEstimate(newMonthBase, newPercentages, newPrevCarries)}
 
+              {!isNewSplitValid && renderSplitError(totalNewPercent)}
               <button
                 type="submit"
-                className="w-full rounded-xl bg-sky-500 py-2.5 text-xs font-bold text-slate-950 shadow-lg shadow-sky-500/20 hover:bg-sky-400 active:scale-95 transition"
+                disabled={Boolean(newMonthError) || !isNewSplitValid}
+                className="w-full rounded-xl bg-sky-500 py-2.5 text-xs font-bold text-slate-950 shadow-lg shadow-sky-500/20 hover:bg-sky-400 active:scale-95 transition disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
               >
                 Create Month & Sync to Sheet
               </button>

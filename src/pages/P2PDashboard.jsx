@@ -293,7 +293,11 @@ export default function P2PDashboard() {
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (window.confirm(`Remove ${personName} from counterparties?`)) {
+                        if (
+                          window.confirm(
+                            `Remove ${personName} from counterparties?\n\nTheir entries are kept. Add the same name again to see them.`
+                          )
+                        ) {
                           deletePerson(personName);
                         }
                       }}
