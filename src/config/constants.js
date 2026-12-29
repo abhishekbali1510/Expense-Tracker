@@ -42,4 +42,5 @@ export const LS_KEYS = {
   GAS_URL_OVERRIDE: 'et_gas_url',
   API_TOKEN: 'et_api_token',
   OUTBOX: 'et_outbox_v1',
+  ALL_MONTHS_LOADED: 'et_all_months_loaded_v1',
 };

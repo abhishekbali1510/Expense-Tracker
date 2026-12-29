@@ -1,10 +1,10 @@
 import { useState, useEffect } from 'react';
 import { useApp } from '../../hooks';
 import { BANK_ACCOUNTS, EXPENSE_SECTIONS } from '../../config/constants';
-import { toInputDate, fromInputDate } from '../../utils/helpers';
+import { toInputDate, fromInputDate, findMonthForDate, monthKeyToIndex } from '../../utils/helpers';
 
 export default function AddEditModal() {
-  const { modalState, closeModal, saveExpense, saveTransfer, deleteExpense, people, addPerson, activeMonth } = useApp();
+  const { modalState, closeModal, saveExpense, saveTransfer, deleteExpense, people, addPerson, activeMonth, availableMonths } = useApp();
   const { isOpen, mode, defaultSection, defaultPerson, editingExpense } = modalState;
 
   const [date, setDate] = useState('');
@@ -80,8 +80,18 @@ export default function AddEditModal() {
 
   if (!isOpen) return null;
 
+  // The date alone decides the month an entry is saved in, whichever month is being viewed
+  const currentMonth = editingExpense?.month || activeMonth;
+  const dateMonth = findMonthForDate(date, availableMonths);
+  const staysInMonth = monthKeyToIndex(dateMonth.key) === monthKeyToIndex(currentMonth);
+  const targetMonth = editingExpense && staysInMonth ? currentMonth : dateMonth.key;
+  // Editing within the same month is always allowed, even if that month has no settings row
+  const isMonthMissing =
+    Boolean(dateMonth.key) && !dateMonth.exists && !(editingExpense && staysInMonth);
+
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (!targetMonth || isMonthMissing) return;
     if (!amount || Number(amount) <= 0) return;
 
     if (section === 'transfer') {
@@ -89,6 +99,7 @@ export default function AddEditModal() {
       const toBank = transferDir === 'HDFC_TO_SBI' ? 'SBI' : 'HDFC';
       saveTransfer({
         date: fromInputDate(date),
+        month: targetMonth,
         fromBank,
         toBank,
         amount: Math.abs(Number(amount)),
@@ -113,6 +124,7 @@ export default function AddEditModal() {
 
     saveExpense({
       date: fromInputDate(date),
+      month: targetMonth,
       section: section.toLowerCase(),
       description: description.trim() || (section === 'p2p' ? `${finalPerson} transfer` : 'Expense'),
       amount: Math.abs(Number(amount)),
@@ -479,6 +491,21 @@ export default function AddEditModal() {
             )}
           </div>
 
+          {isMonthMissing ? (
+            <p role="alert" className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+              {dateMonth.key} isn&apos;t set up yet. Add it in ⚙️ Settings first, or pick another date.
+            </p>
+          ) : (
+            dateMonth.key &&
+            !staysInMonth && (
+              <p role="status" className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                {isEditing
+                  ? `This will move from ${currentMonth} to ${targetMonth}, based on its date.`
+                  : `This will be saved in ${targetMonth}, based on its date (you're viewing ${currentMonth}).`}
+              </p>
+            )
+          )}
+
           {/* Action Buttons */}
           <div className="mt-2.5 flex items-center justify-between gap-2.5 pt-1.5">
             {isEditing ? (
@@ -501,7 +528,8 @@ export default function AddEditModal() {
 
             <button
               type="submit"
-              className="flex-1 rounded-xl bg-sky-500 py-2 text-xs font-bold text-slate-950 shadow-md shadow-sky-500/20 hover:bg-sky-400 active:scale-95 transition"
+              disabled={isMonthMissing}
+              className="flex-1 rounded-xl bg-sky-500 py-2 text-xs font-bold text-slate-950 shadow-md shadow-sky-500/20 hover:bg-sky-400 active:scale-95 transition disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
             >
               {section === 'transfer'
                 ? '⇄ Confirm Transfer'

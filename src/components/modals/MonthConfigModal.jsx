@@ -2,7 +2,6 @@ import { useState, useEffect } from 'react';
 import { useApp } from '../../hooks';
 import {
   formatCurrency,
-  monthKeyToIndex,
   suggestNextMonthKey,
   validateNewMonthName,
 } from '../../utils/helpers';
@@ -18,6 +17,7 @@ export default function MonthConfigModal() {
     updateCurrentMonthConfig,
     addMonth,
     getCarryForward,
+    isLedgerComplete,
     theme,
     setTheme,
     isLocked,
@@ -70,81 +70,38 @@ export default function MonthConfigModal() {
     sbiCarry: '0',
   });
 
-  // Carry-forward status: { state: 'idle' | 'loading' | 'done' | 'none', fromMonth }
-  const [newCarryInfo, setNewCarryInfo] = useState({ state: 'idle', fromMonth: '' });
-  const [editCarryInfo, setEditCarryInfo] = useState({ state: 'idle', fromMonth: '' });
+  // Carry-forwards are automatic for every month that has an earlier month. Only the first
+  // month's are typed in.
+  const editCarryFrom = currentMonthData.carryFrom || '';
+  const editCarries = editCarryFrom ? currentMonthData.prevCarries : prevCarries;
+  const editBankCarries = editCarryFrom
+    ? { HDFC: currentMonthData.banks.HDFC.prevCarry, SBI: currentMonthData.banks.SBI.prevCarry }
+    : { HDFC: editBanks.hdfcCarry, SBI: editBanks.sbiCarry };
+
+  const newAutoCarry = getCarryForward(newMonthName.trim());
+  const newCarryFrom = newAutoCarry?.fromMonth || '';
+  const newCarries = newAutoCarry ? newAutoCarry.prevCarries : newPrevCarries;
+  const newBankCarries = newAutoCarry
+    ? newAutoCarry.banks
+    : { HDFC: newBanks.hdfcCarry, SBI: newBanks.sbiCarry };
 
   // Suggest the next month name each time the modal opens
   useEffect(() => {
     if (isMonthConfigModalOpen) {
       setNewMonthName(suggestNextMonthKey(availableMonths));
-      setEditCarryInfo({ state: 'idle', fromMonth: '' });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isMonthConfigModalOpen]);
 
-  // Auto-fill carry forwards from the previous month's closing figures
-  useEffect(() => {
-    if (!isMonthConfigModalOpen || activeTab !== 'add') return;
-    if (monthKeyToIndex(newMonthName) === null) {
-      setNewCarryInfo({ state: 'idle', fromMonth: '' });
-      return;
-    }
-    let cancelled = false;
-    setNewCarryInfo({ state: 'loading', fromMonth: '' });
-    const timer = setTimeout(async () => {
-      const carry = await getCarryForward(newMonthName.trim());
-      if (cancelled) return;
-      if (!carry) {
-        setNewCarryInfo({ state: 'none', fromMonth: '' });
-        return;
-      }
-      setNewPrevCarries(carry.prevCarries);
-      setNewBanks((p) => ({
-        ...p,
-        hdfcBalance: p.hdfcBalance === '' ? '0' : p.hdfcBalance,
-        sbiBalance: p.sbiBalance === '' ? '0' : p.sbiBalance,
-        hdfcCarry: String(carry.banks.HDFC),
-        sbiCarry: String(carry.banks.SBI),
-      }));
-      setNewCarryInfo({ state: 'done', fromMonth: carry.fromMonth });
-    }, 400);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-    // getCarryForward identity changes on every sync; only re-run on name/tab/open changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMonthConfigModalOpen, activeTab, newMonthName]);
-
-  const handlePullCarryForEdit = async () => {
-    setEditCarryInfo({ state: 'loading', fromMonth: '' });
-    const carry = await getCarryForward(activeMonth);
-    if (!carry) {
-      setEditCarryInfo({ state: 'none', fromMonth: '' });
-      return;
-    }
-    setPrevCarries(carry.prevCarries);
-    setEditBanks((p) => ({ ...p, hdfcCarry: carry.banks.HDFC, sbiCarry: carry.banks.SBI }));
-    setEditCarryInfo({ state: 'done', fromMonth: carry.fromMonth });
-  };
-
-  const renderCarryNote = (info) => {
-    if (info.state === 'loading') {
-      return <p className="text-[10px] text-slate-500 dark:text-slate-400">Calculating previous month closing…</p>;
-    }
-    if (info.state === 'done') {
-      return (
-        <p className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
-          ✓ Auto-filled from {info.fromMonth} closing balances
-        </p>
-      );
-    }
-    if (info.state === 'none') {
-      return <p className="text-[10px] text-slate-500 dark:text-slate-400">No earlier month found — enter manually.</p>;
-    }
-    return null;
-  };
+  const renderCarryNote = (fromMonth) => (
+    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+      {!fromMonth
+        ? 'This is your first month, so enter these yourself. Later months are automatic.'
+        : isLedgerComplete
+        ? `Automatic: always matches how ${fromMonth} closed. Any bank balance entered is added on top.`
+        : `Automatic from ${fromMonth}. Updates once all months have loaded.`}
+    </p>
+  );
 
   useEffect(() => {
     if (isMonthConfigModalOpen) {
@@ -258,19 +215,19 @@ export default function MonthConfigModal() {
     updateCurrentMonthConfig({
       monthlyBase: Number(editBase) || 0,
       percentages,
-      prevCarries,
+      prevCarries: editCarries,
       banks: {
         HDFC: {
           name: 'HDFC Bank',
           subtitle: 'Primary & Invest',
           balance: Number(editBanks.hdfcBalance) || 0,
-          prevCarry: Number(editBanks.hdfcCarry) || 0,
+          prevCarry: Number(editBankCarries.HDFC) || 0,
         },
         SBI: {
           name: 'SBI Bank',
           subtitle: 'Daily UPI & Stocks',
           balance: Number(editBanks.sbiBalance) || 0,
-          prevCarry: Number(editBanks.sbiCarry) || 0,
+          prevCarry: Number(editBankCarries.SBI) || 0,
         },
       },
     });
@@ -285,19 +242,19 @@ export default function MonthConfigModal() {
       monthName: newMonthName.trim(),
       monthlyBase: Number(newMonthBase) || 0,
       percentages: newPercentages,
-      prevCarries: newPrevCarries,
+      prevCarries: newCarries,
       banks: {
         HDFC: {
           name: 'HDFC Bank',
           subtitle: 'Primary & Invest',
           balance: Number(newBanks.hdfcBalance) || 0,
-          prevCarry: Number(newBanks.hdfcCarry) || 0,
+          prevCarry: Number(newBankCarries.HDFC) || 0,
         },
         SBI: {
           name: 'SBI Bank',
           subtitle: 'Daily UPI & Stocks',
           balance: Number(newBanks.sbiBalance) || 0,
-          prevCarry: Number(newBanks.sbiCarry) || 0,
+          prevCarry: Number(newBankCarries.SBI) || 0,
         },
       },
     });
@@ -453,7 +410,8 @@ export default function MonthConfigModal() {
                     <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">HDFC Carry</span>
                     <input
                       type="number"
-                      value={editBanks.hdfcCarry}
+                      value={editBankCarries.HDFC}
+                      readOnly={Boolean(editCarryFrom)}
                       onChange={(e) =>
                         setEditBanks((p) => ({ ...p, hdfcCarry: Number(e.target.value) }))
                       }
@@ -475,7 +433,8 @@ export default function MonthConfigModal() {
                     <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">SBI Carry</span>
                     <input
                       type="number"
-                      value={editBanks.sbiCarry}
+                      value={editBankCarries.SBI}
+                      readOnly={Boolean(editCarryFrom)}
                       onChange={(e) =>
                         setEditBanks((p) => ({ ...p, sbiCarry: Number(e.target.value) }))
                       }
@@ -543,23 +502,16 @@ export default function MonthConfigModal() {
                   <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                     Previous Month Carry Forward (₹)
                   </label>
-                  <button
-                    type="button"
-                    onClick={handlePullCarryForEdit}
-                    disabled={editCarryInfo.state === 'loading'}
-                    className="rounded-lg bg-slate-200 dark:bg-slate-800 px-2 py-1 text-[10px] font-bold text-sky-700 dark:text-sky-400 hover:bg-slate-300 dark:hover:bg-slate-700 disabled:opacity-50"
-                  >
-                    ↻ Pull from previous month
-                  </button>
                 </div>
-                <div className="mb-1.5">{renderCarryNote(editCarryInfo)}</div>
+                <div className="mb-1.5">{renderCarryNote(editCarryFrom)}</div>
                 <div className="grid grid-cols-2 gap-2">
                   {['essentials', 'savings', 'wants', 'invest'].map((sec) => (
                     <div key={sec} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-2">
                       <span className="text-[10px] font-bold capitalize text-slate-700 dark:text-slate-300">{sec}</span>
                       <input
                         type="number"
-                        value={prevCarries[sec] ?? 0}
+                        value={editCarries[sec] ?? 0}
+                        readOnly={Boolean(editCarryFrom)}
                         onChange={(e) =>
                           setPrevCarries((prev) => ({
                             ...prev,
@@ -573,7 +525,7 @@ export default function MonthConfigModal() {
                 </div>
               </div>
 
-              {renderEstimate(editBase, percentages, prevCarries)}
+              {renderEstimate(editBase, percentages, editCarries)}
 
               {!isSplitValid && renderSplitError(totalPercent)}
               <button
@@ -605,7 +557,7 @@ export default function MonthConfigModal() {
                       {newMonthError}
                     </p>
                   ) : (
-                    renderCarryNote(newCarryInfo)
+                    renderCarryNote(newCarryFrom)
                   )}
                 </div>
               </div>
@@ -646,7 +598,8 @@ export default function MonthConfigModal() {
                     <input
                       type="number"
                       placeholder="0"
-                      value={newBanks.hdfcCarry}
+                      value={newBankCarries.HDFC}
+                      readOnly={Boolean(newCarryFrom)}
                       onChange={(e) => setNewBanks((p) => ({ ...p, hdfcCarry: e.target.value }))}
                       className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-sky-500"
                     />
@@ -666,7 +619,8 @@ export default function MonthConfigModal() {
                     <input
                       type="number"
                       placeholder="0"
-                      value={newBanks.sbiCarry}
+                      value={newBankCarries.SBI}
+                      readOnly={Boolean(newCarryFrom)}
                       onChange={(e) => setNewBanks((p) => ({ ...p, sbiCarry: e.target.value }))}
                       className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-sky-500"
                     />
@@ -725,7 +679,8 @@ export default function MonthConfigModal() {
                       <span className="text-[10px] font-bold capitalize text-slate-700 dark:text-slate-300">{sec}</span>
                       <input
                         type="number"
-                        value={newPrevCarries[sec]}
+                        value={newCarries[sec]}
+                        readOnly={Boolean(newCarryFrom)}
                         onChange={(e) =>
                           setNewPrevCarries((prev) => ({
                             ...prev,
@@ -739,7 +694,7 @@ export default function MonthConfigModal() {
                 </div>
               </div>
 
-              {renderEstimate(newMonthBase, newPercentages, newPrevCarries)}
+              {renderEstimate(newMonthBase, newPercentages, newCarries)}
 
               {!isNewSplitValid && renderSplitError(totalNewPercent)}
               <button

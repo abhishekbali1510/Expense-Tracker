@@ -52,6 +52,9 @@ $$\text{Envelope Remaining} = \text{Allocated} + \text{PrevCarry} - \text{Spent}
     3. **`None (Cash)` Bank**: Off-the-books transactions touch neither bank nor budget envelopes.
     4. **Opening Balances**: Transactions with `description === 'Previous / Opening Balance'` establish counterparty debt without affecting monthly envelope spending.
 
+* **Used %** (dashboard bar) is `Spent / (Allocated + PrevCarry)`, limited to 0–100%. If nothing is available and Remaining is negative, it shows 100%.
+* **PrevCarry is calculated, not stored** (envelopes and banks): it is the closing figure of the previous configured month. See rule 9 in section 5.
+
 ### B. Dual-Bank Passbook Calculations
 $$\text{HDFC Available} = \text{HDFC StartBal} + \text{MonthlyBase} + \text{HDFC PrevCarry} + \sum \text{HDFC Inflows} - \sum \text{HDFC Outflows}$$
 $$\text{SBI Available} = \text{SBI StartBal} + \text{SBI PrevCarry} + \sum \text{SBI Inflows} - \sum \text{SBI Outflows}$$
@@ -143,16 +146,21 @@ The backend runs on Google Apps Script deployed as a Web App with access set to:
 
 2. **`Config` Tab**:
    One row per month (`Month`, `Monthly Base`, the four percentages, the four envelope carries, HDFC/SBI balance and carry), plus a special row `__PEOPLE__` whose second column stores the comma-separated counterparty list (e.g. `Person A, Person B`).
+   The carry columns are only used for the **first** month. For later months they are a snapshot from the last time that month's settings were saved, and may differ from what the app shows.
 
 ### API Actions:
 All actions require the access key (`token`), see *Access Control* above.
-* **`GET ?action=getExpenses&sheetName=Nov-2026&token=…`**: Returns all rows for the month.
+* **`GET ?action=getSnapshot&token=…&rev=…`**: Everything the app shows, in one request: `configs`, `people`, `rows` (every row of every `MMM-YYYY` tab, plus P2P rows from any other tab) and `rev`, a fingerprint of the content. If the `rev` sent still matches, the answer is only `{ success, unchanged: true, rev }`.
+* **`GET ?action=getExpenses&sheetName=Nov-2026&token=…`**: Returns all rows for the month. Only used as a fallback, see *Reads* below.
 * **`GET ?action=getConfigs&token=…`**: Returns all month configs and registered people.
-* **`GET ?action=getAllP2P&token=…`**: Returns all P2P transactions across all monthly tabs for cumulative cross-month calculations.
+* **`GET ?action=getAllP2P&token=…`**: Returns all P2P transactions across all monthly tabs for cumulative cross-month calculations. Only used as a fallback.
 * **`POST { action: 'upsertExpense', token, sheetName, row }`**: Inserts the row, or replaces the row with the same `row.rowId`. **Idempotent**, so retries never duplicate. (`addExpense` / `updateExpense` are kept as aliases with the same upsert behaviour.)
 * **`POST { action: 'deleteExpense', token, sheetName, rowId }`**: Deletes the row matching `rowId`. **Idempotent**: an already-missing row returns success.
 * **`POST { action: 'saveConfig', token, config }`**: Writes month config to `Config` tab.
-* **`POST { action: 'savePeople', token, people }`**: Updates `__PEOPLE__` in `Config` tab.
+* **`POST { action: 'savePeople', token, people, changes }`**: Updates `__PEOPLE__` in `Config`. `changes` (`[{ add: name }, { remove: name }]`) is applied to the list in the sheet, so names added on another device are kept. The full `people` list is used only if the sheet has no list yet, or when `changes` is missing (older app versions).
+* **Writes are locked**: `doPost` takes the script lock, so writes from different devices run one at a time. If the lock isn't free within 10 seconds it returns an error, and the outbox retries.
+* **Reads never change the sheet.** A duplicate month row in `Config` is merged in the response and removed the next time that month's settings are saved.
+* **Bad writes are refused**: a missing `sheetName`, `Config`, or a new tab not named `MMM-YYYY` returns an error, and no tab is created.
 
 ---
 
@@ -161,19 +169,23 @@ All actions require the access key (`token`), see *Access Control* above.
 The app is **local-first**: every change is applied to React state (persisted in `localStorage`) immediately, then written to Google Sheets through a persistent **outbox**.
 
 ### Writes (Outbox)
-* Mutations (`saveExpense`, `saveTransfer`, `deleteExpense`, `addMonth`, `updateCurrentMonthConfig`, `addPerson`, `deletePerson`) call `enqueue(op)`. Op types: `upsertExpense { sheetName, tx }`, `deleteExpense { sheetName, rowId }`, `saveConfig { config }`, `savePeople { people }`.
+* Mutations (`saveExpense`, `saveTransfer`, `deleteExpense`, `addMonth`, `updateCurrentMonthConfig`, `addPerson`, `deletePerson`) call `enqueue(op)`. Op types: `upsertExpense { sheetName, tx }`, `deleteExpense { sheetName, rowId }`, `saveConfig { config }`, `savePeople { people, changes }`.
 * The queue is stored in `localStorage` (`et_outbox_v1`), so it survives network failures, Apps Script errors, closed tabs and reloads.
-* Ops are sent **one at a time, in order**. A failed op stays at the head of the queue and is retried with backoff (3s → 10s → 30s → 60s), on the browser `online` event, on window focus, and via the header **Retry** button. Ops are never dropped.
+* Ops are sent **one at a time, in order**. A failed op stays at the head of the queue and is retried with backoff (3s → 10s → 30s → 60s), on the browser `online` event, on window focus, when the app starts, and via the header **Retry** button. Ops are never dropped.
 * **Coalescing** (the op currently in flight is never modified):
   * a second `upsertExpense` of the same row replaces the pending one's data;
   * `deleteExpense` removes pending upserts of that row, then queues the delete;
-  * `saveConfig` (per month) and `savePeople` are last-write-wins.
+  * `saveConfig` is last-write-wins per month;
+  * pending `savePeople` ops are merged, keeping every add and remove in order.
 * An `UNAUTHORIZED` response pauses the queue (`authBlocked`) until a valid key is entered.
 * Because the server endpoints are idempotent, resending after a lost response cannot create duplicate rows.
 
 ### Reads (refreshFromSheet)
-* Runs on month change, on focus/visibility, every 30s while visible, and once the outbox drains.
-* Fetched month rows are passed through `overlayPendingRows()`: pending upserts are re-applied and pending deletes removed, so **a refresh can never wipe a change that hasn't synced yet**. Pending month configs and the pending people list are re-applied the same way.
+* Runs when the app opens, on focus/visibility, every 2 minutes while visible (`REFRESH_INTERVAL_MS`), and once the outbox drains. Events that coincide share one request. Switching months sends nothing, since every month is already loaded.
+* Each refresh is one `getSnapshot` request (`fetchSnapshot()`), and replaces the whole local ledger, because carry-forwards need every month's entries. It sends the `rev` it last applied; on `unchanged` no state is touched and nothing re-renders. After a local write the `rev` is not sent, so the next refresh is a full one.
+* **Fallback:** if the deployed script predates `getSnapshot`, `fetchSnapshot()` reads `getConfigs`, then each configured month with `getExpenses`, plus `getAllP2P`. If any month fails, the whole read counts as failed and local rows are kept.
+* `et_all_months_loaded_v1` records that this device holds every month. Until it does, the carries saved in `Config` are shown, so a partial ledger never produces a wrong total.
+* Fetched rows are passed through `overlayPendingRows()`: pending upserts are re-applied and pending deletes removed, so **a refresh can never wipe a change that hasn't synced yet**. Rows are matched by ID **and** month, because moving an entry is an upsert in one tab plus a delete in another. Pending month configs and people changes (`overlayPendingPeople()`) are re-applied the same way.
 * If any write (local enqueue or successful server write) happened after the GET started (`getLastWriteAt()`), the result is discarded as possibly stale.
 
 ### Sync Status (`syncStatus` in context, shown in the header)
@@ -217,7 +229,17 @@ The service worker precaches only the app shell. **Apps Script responses are int
 7. **Damaged Local Data**:
    * Saved JSON is read with `readJSON()`, which falls back to empty data instead of crashing. The next refresh reloads from the sheet.
    * The unreadable text is copied to `<key>_corrupt` in `localStorage` for manual recovery. This matters most for the outbox (`et_outbox_v1_corrupt`), which may hold changes that never reached the sheet.
-8. **PWA Scrollbar Fix**:
+8. **The Date Decides the Month**:
+   * An entry is saved in the month of its **date**, whichever month is selected in the header. Example: viewing `Jan-2027` and adding an expense dated 31 Dec 2026 saves it in `Dec-2026`. This applies to expenses, P2P entries, self-transfers and opening balances (dated today). The form says so when the month differs from the one being viewed.
+   * Changing an entry's date to another month **moves** it: the row is written to the new tab first, then deleted from the old one. Both halves of a transfer move together.
+   * If that month isn't set up, saving is blocked until it's added in Settings (`findMonthForDate()` in `helpers.js`).
+   * The sheet still stores `dd-MMM`; the tab name gives the year. For older rows sitting in a neighbouring tab, the year closest to the tab's month is used (`31-Dec` in `Jan-2027` = 2026).
+9. **Carry-Forward Is Automatic**:
+   * Every month opens with the closing figures of the month before it. Adding, editing, moving or deleting an entry, or changing a month's settings, updates all later months at once. There is no button or setting for it.
+   * `withAutoCarries()` in `AppContext.jsx` calculates this from the oldest month forward. Nothing is written to the sheet. "The month before" is the nearest earlier configured month, so a gap is skipped.
+   * The **first month** has nothing before it, so its carries are typed in Settings. In all other months the carry fields are read-only.
+   * A bank's starting balance is added **on top of** the carry, so it should be 0 in later months unless extra money really came in.
+10. **PWA Scrollbar Fix**:
    * Tailwind CSS v4 requires `-ms-overflow-style: none !important; scrollbar-width: none !important;` and `::-webkit-scrollbar { display: none !important; }` defined under `.no-scrollbar` in [`src/index.css`](file:///c:/Users/LENOVO/Desktop/Abhishek/Projects/Expense%20Tracker/src/index.css). Standard Tailwind `[&::-webkit-scrollbar]:hidden` is invalid CSS.
 
 ---

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useApp } from '../hooks';
-import { formatCurrency, formatDisplayDate } from '../utils/helpers';
+import { formatCurrency, formatDisplayDate, findMonthForDate, toInputDate } from '../utils/helpers';
 
 /**
  * View 3: P2P Dashboard
@@ -14,6 +14,7 @@ export default function P2PDashboard() {
     p2pScope,
     setP2pScope,
     activeMonth,
+    availableMonths,
     addPerson,
     deletePerson,
     setActivePersonLedger,
@@ -29,10 +30,15 @@ export default function P2PDashboard() {
   const [prevFlow, setPrevFlow] = useState('out'); // 'out' = They Owe Me, 'in' = I Owe Them
   const [prevBank, setPrevBank] = useState('None'); // 'None' (historical, doesn't touch bank) | 'SBI' | 'HDFC'
 
+  // The opening balance is dated today, so it belongs to today's month (not the selected one)
+  const openingMonth = findMonthForDate(toInputDate(new Date()), availableMonths);
+  const isOpeningMonthMissing =
+    hasPrevBalance && Number(prevAmount) > 0 && !openingMonth.exists;
+
   const handleAddPerson = (e) => {
     e.preventDefault();
     const name = newPersonName.trim();
-    if (!name) return;
+    if (!name || isOpeningMonthMissing) return;
 
     addPerson(name);
 
@@ -46,6 +52,7 @@ export default function P2PDashboard() {
         bankAccount: prevBank,
         budgetImpact: 'none', // Opening balances are historical; never impact current month's savings budget
         date: formatDisplayDate(new Date()),
+        month: openingMonth.key,
       });
     }
 
@@ -228,6 +235,12 @@ export default function P2PDashboard() {
             </div>
           )}
 
+          {isOpeningMonthMissing && (
+            <p role="alert" className="text-right text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+              {openingMonth.key} isn&apos;t set up yet. Add it in ⚙️ Settings first, then save this balance.
+            </p>
+          )}
+
           <div className="flex items-center gap-2 justify-end">
             <button
               type="button"
@@ -241,7 +254,8 @@ export default function P2PDashboard() {
             </button>
             <button
               type="submit"
-              className="rounded-xl bg-sky-500 px-4 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-400 transition shadow"
+              disabled={isOpeningMonthMissing}
+              className="rounded-xl bg-sky-500 px-4 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-400 transition shadow disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Save Counterparty
             </button>

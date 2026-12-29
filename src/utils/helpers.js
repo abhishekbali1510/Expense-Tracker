@@ -119,7 +119,14 @@ export function toInputDate(value, referenceMonth = '') {
     const monthIdx = monthNames.indexOf(shortMatch[2].toLowerCase());
     if (monthIdx !== -1) {
       const yearMatch = String(referenceMonth).match(/(\d{4})$/);
-      const year = yearMatch ? Number(yearMatch[1]) : new Date().getFullYear();
+      let year = yearMatch ? Number(yearMatch[1]) : new Date().getFullYear();
+      // Older rows may sit in a neighbouring month's tab. Pick the year closest to the tab's
+      // month, so "31-Dec" in Jan-2027 means Dec 2026, not Dec 2027.
+      const refIdx = monthNames.indexOf(String(referenceMonth).slice(0, 3).toLowerCase());
+      if (yearMatch && refIdx !== -1) {
+        if (monthIdx - refIdx > 6) year -= 1;
+        else if (refIdx - monthIdx > 6) year += 1;
+      }
       return formatLocalYMD(new Date(year, monthIdx, day));
     }
   }
@@ -250,6 +257,21 @@ export function indexToMonthKey(index) {
   const year = Math.floor(index / 12);
   const abbr = MONTH_ABBRS[index % 12];
   return `${abbr.charAt(0).toUpperCase()}${abbr.slice(1)}-${year}`;
+}
+
+/**
+ * Find which month an entry belongs to, based only on its date.
+ *
+ * @param {string} ymd - "YYYY-MM-DD" from <input type="date">
+ * @param {string[]} existingKeys - Months that are set up
+ * @returns {{ key: string, exists: boolean }} `key` is empty when the date is invalid
+ */
+export function findMonthForDate(ymd, existingKeys = []) {
+  const match = String(ymd || '').match(/^(\d{4})-(\d{2})-\d{2}$/);
+  if (!match) return { key: '', exists: false };
+  const index = Number(match[1]) * 12 + Number(match[2]) - 1;
+  const existing = existingKeys.find((k) => monthKeyToIndex(k) === index);
+  return { key: existing || indexToMonthKey(index), exists: Boolean(existing) };
 }
 
 /**

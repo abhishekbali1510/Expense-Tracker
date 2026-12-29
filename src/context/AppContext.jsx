@@ -17,9 +17,8 @@ import {
 } from '../config/budgetConfig';
 import { LS_KEYS } from '../config/constants';
 import {
-  fetchSheetExpenses,
   fetchAllConfigs,
-  fetchAllP2PExpenses,
+  fetchSnapshot,
   isBackendConfigured,
   getApiToken,
   setApiToken,
@@ -30,17 +29,18 @@ import {
   getSnapshot as getOutboxSnapshot,
   getLastWriteAt,
   overlayPendingRows,
-  getPendingDeleteIds,
   getPendingConfigs,
-  getPendingPeople,
+  overlayPendingPeople,
   retryNow as retryOutbox,
   sameSheet,
+  samePerson,
 } from '../sync/outbox';
 import {
   normalizeMonthKey,
   formatDisplayDate,
   sortTransactionsDesc,
   findPreviousMonthKey,
+  monthKeyToIndex,
   getTransferPartnerId,
   findTransferPartner,
   validateNewMonthName,
@@ -49,9 +49,11 @@ import { readJSON, isPlainObject } from '../utils/storage';
 
 export const AppContext = createContext(null);
 
+// How often other devices' changes are picked up while the app stays open. Coming back to the
+// app always refreshes at once. Each refresh reads the whole sheet, so keep this infrequent.
+const REFRESH_INTERVAL_MS = 120000;
+
 const isBankName = (p) => ['HDFC', 'SBI'].includes(String(p).trim().toUpperCase());
-const samePerson = (a, b) =>
-  String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 const cleanPeopleList = (list) => (Array.isArray(list) ? list : []).filter((p) => p && !isBankName(p));
 
 /** Server configs with any not-yet-synced local config edits applied on top. */
@@ -206,6 +208,44 @@ function computeMonthClosing(monthConfig, monthTransactions) {
   };
 }
 
+const rowsOfMonth = (transactions, month) => transactions.filter((tx) => sameSheet(tx.month, month));
+
+/**
+ * Month configs with automatic carry-forwards: every month that has an earlier month opens
+ * with that month's closing figures, oldest first, so a change anywhere flows through to all
+ * later months. The first month keeps its saved carries, since there is nothing before it.
+ *
+ * Nothing is written back: the carries saved in the sheet are only used for the first month,
+ * and as a stand-in until every month's entries are loaded (`isLedgerComplete`).
+ * Automatic months are marked with `carryFrom` (the month the figures come from).
+ */
+function withAutoCarries(configs, transactions, isLedgerComplete) {
+  const result = { ...configs };
+  Object.keys(configs)
+    .filter((k) => monthKeyToIndex(k) !== null)
+    .sort((a, b) => monthKeyToIndex(a) - monthKeyToIndex(b))
+    .forEach((key, i, keys) => {
+      if (i === 0) return;
+      const carryFrom = keys[i - 1];
+      const config = configs[key];
+      if (!isLedgerComplete) {
+        result[key] = { ...config, carryFrom };
+        return;
+      }
+      const closing = computeMonthClosing(result[carryFrom], rowsOfMonth(transactions, carryFrom));
+      result[key] = {
+        ...config,
+        carryFrom,
+        prevCarries: closing.prevCarries,
+        banks: {
+          HDFC: { ...config.banks?.HDFC, prevCarry: closing.banks.HDFC },
+          SBI: { ...config.banks?.SBI, prevCarry: closing.banks.SBI },
+        },
+      };
+    });
+  return result;
+}
+
 export function AppProvider({ children }) {
   // ── Months Configurations (dynamic per month) ──
   const [monthsConfig, setMonthsConfig] = useState(() =>
@@ -230,6 +270,15 @@ export function AppProvider({ children }) {
     readJSON(LS_KEYS.TRANSACTIONS, INITIAL_TRANSACTIONS, Array.isArray)
       .filter(isPlainObject)
       .map((tx) => ({ ...tx, date: formatDisplayDate(tx.date) }))
+  );
+
+  // True once this device holds every month's entries (needed for automatic carry-forwards).
+  // Not trusted if the saved entries are missing or unreadable.
+  const [isLedgerComplete, setIsLedgerComplete] = useState(
+    () =>
+      !isBackendConfigured ||
+      (readJSON(LS_KEYS.ALL_MONTHS_LOADED, false) === true &&
+        readJSON(LS_KEYS.TRANSACTIONS, null, Array.isArray) !== null)
   );
 
   // ── Modal States ──
@@ -308,128 +357,99 @@ export function AppProvider({ children }) {
   }, [transactions]);
 
   // Apply server configs + people, keeping any local edits that are still waiting to sync
-  const applyServerConfigs = useCallback((cfgRes) => {
-    const cleanConfigs = mergeServerConfigs(cfgRes.configs);
+  const applyServerConfigs = useCallback(({ configs, people: serverPeople }) => {
+    const cleanConfigs = mergeServerConfigs(configs);
     setMonthsConfig(cleanConfigs);
-    const pendingPeople = getPendingPeople();
-    if (pendingPeople) {
-      setPeople(cleanPeopleList(pendingPeople));
-    } else if (Array.isArray(cfgRes.people)) {
-      setPeople(cleanPeopleList(cfgRes.people));
-    }
-    return cleanConfigs;
-  }, []);
-
-  // Add P2P rows from other months that aren't known locally (skipping pending deletes)
-  const mergeP2PRows = useCallback((p2pRows) => {
-    const pendingDeletes = getPendingDeleteIds();
-    const normalizedP2P = p2pRows.map((tx) => ({ ...tx, date: formatDisplayDate(tx.date) }));
-    setTransactions((prev) => {
-      const existingIds = new Set(prev.map((t) => t.id));
-      const newRows = normalizedP2P.filter(
-        (r) => !existingIds.has(r.id) && !pendingDeletes.has(r.id)
-      );
-      return newRows.length > 0 ? [...prev, ...newRows] : prev;
+    setActiveMonthState((prev) => {
+      const normPrev = normalizeMonthKey(prev);
+      return normPrev && cleanConfigs[normPrev] ? normPrev : Object.keys(cleanConfigs)[0] || '';
     });
+    if (Array.isArray(serverPeople)) setPeople(cleanPeopleList(overlayPendingPeople(serverPeople)));
   }, []);
 
-  // ── Initial Load: Fetch Month Configurations from Google Sheets "Config" Tab ──
-  const loadInitialData = useCallback(async () => {
-    const [res, p2pRes] = await Promise.all([fetchAllConfigs(), fetchAllP2PExpenses()]);
-    if (res.authRequired || p2pRes.authRequired) {
-      setAuthRequired(true);
-      setIsInitialLoading(false);
-      return;
-    }
-    if (res.success && !res.offline && res.configs) {
-      const cleanConfigs = applyServerConfigs(res);
-      const monthKeys = Object.keys(cleanConfigs);
-      setActiveMonthState((prev) => {
-        const normPrev = normalizeMonthKey(prev);
-        if (normPrev && cleanConfigs[normPrev]) return normPrev;
-        return monthKeys[0] || '';
-      });
-    }
-    if (p2pRes.success && Array.isArray(p2pRes.rows) && p2pRes.rows.length > 0) {
-      mergeP2PRows(p2pRes.rows);
-    }
-    setIsInitialLoading(false);
-  }, [applyServerConfigs, mergeP2PRows]);
+  // Replace the ledger with the sheet's rows, re-applying changes still waiting to sync, so a
+  // refresh never drops them. People are NOT derived from the rows: the Config list is the
+  // only source of truth, otherwise deleted people would come back on every refresh.
+  const applyServerRows = useCallback((serverRows) => {
+    const rows = overlayPendingRows(
+      serverRows.map((tx) => ({ ...tx, date: formatDisplayDate(tx.date) }))
+    );
+    // An entry being moved by another device can briefly exist in two tabs
+    const seen = new Set();
+    setTransactions(rows.filter((r) => !seen.has(r.id) && seen.add(r.id)));
+    setIsLedgerComplete(true);
+    localStorage.setItem(LS_KEYS.ALL_MONTHS_LOADED, 'true');
+  }, []);
 
-  useEffect(() => {
-    loadInitialData();
-  }, [loadInitialData]);
+  // The sheet version this device last applied: { rev, at }
+  const appliedRef = useRef({ rev: '', at: 0 });
+  // The running request: { startedAt, promise }
+  const inFlightRef = useRef(null);
 
-  // ── Fetch Live Transactions & Configs from Google Sheets ──
-  const refreshFromSheet = useCallback(
-    async (targetMonth = activeMonth, { silent = false } = {}) => {
-      if (!targetMonth || !isBackendConfigured) return;
-      const startedAt = Date.now();
-      if (!silent) setRefreshState('syncing');
+  // Fetch everything and apply it if it changed.
+  // Returns 'ok' | 'error' | 'stale' | 'locked' | 'local'.
+  const loadFromSheet = useCallback(() => {
+    // Startup, focus and visibility events can coincide: share one request, unless something
+    // was written since it started
+    const running = inFlightRef.current;
+    if (running && getLastWriteAt() < running.startedAt) return running.promise;
 
-      const [expRes, cfgRes, p2pRes] = await Promise.all([
-        fetchSheetExpenses(targetMonth),
-        fetchAllConfigs(),
-        fetchAllP2PExpenses(),
-      ]);
-
-      if (expRes.authRequired || cfgRes.authRequired || p2pRes.authRequired) {
-        setAuthRequired(true);
-        setRefreshState('idle');
-        return;
-      }
-
+    const startedAt = Date.now();
+    const load = async () => {
+      // After a local write this device no longer matches `rev`, so ask for everything
+      const applied = appliedRef.current;
+      const res = await fetchSnapshot(getLastWriteAt() < applied.at ? applied.rev : '');
+      if (res.offline) return 'local';
+      if (res.authRequired) return 'locked';
       // A write happened while this GET was in flight, so its result may predate that
       // write. Discard it; the next refresh (after the outbox drains) picks up fresh data.
-      if (getLastWriteAt() > startedAt) {
+      if (getLastWriteAt() > startedAt) return 'stale';
+      if (res.unchanged) return 'ok';
+
+      if (res.configs) applyServerConfigs(res);
+      if (Array.isArray(res.rows)) applyServerRows(res.rows);
+      if (res.success) appliedRef.current = { rev: res.rev || '', at: startedAt };
+      return res.success ? 'ok' : 'error';
+    };
+    const promise = load().finally(() => {
+      if (inFlightRef.current?.promise === promise) inFlightRef.current = null;
+    });
+    inFlightRef.current = { startedAt, promise };
+    return promise;
+  }, [applyServerConfigs, applyServerRows]);
+
+  // ── Refresh from Google Sheets ──
+  // Every month is loaded at once, so switching months needs no request.
+  const refreshFromSheet = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!isBackendConfigured) return;
+      if (!silent) setRefreshState('syncing');
+      const status = await loadFromSheet();
+      if (status === 'locked') {
+        setAuthRequired(true);
+        setRefreshState('idle');
+      } else if (status === 'stale') {
         setRefreshState((s) => (s === 'syncing' ? 'idle' : s));
-        return;
+      } else {
+        setRefreshState(status);
       }
-
-      if (cfgRes.success && !cfgRes.offline && cfgRes.configs) {
-        applyServerConfigs(cfgRes);
-      }
-
-      if (expRes.success && !expRes.offline && Array.isArray(expRes.rows)) {
-        const normalizedRows = expRes.rows.map((tx) => ({
-          ...tx,
-          date: formatDisplayDate(tx.date),
-        }));
-        const isTarget = (m) => sameSheet(m, targetMonth);
-        // Rows still waiting to sync are re-applied, so a refresh never drops them
-        const monthRows = overlayPendingRows(
-          normalizedRows,
-          (op) =>
-            (op.type === 'upsertExpense' || op.type === 'deleteExpense') && isTarget(op.sheetName)
-        );
-        setTransactions((prev) => {
-          const otherMonths = prev.filter((tx) => tx.month && !isTarget(tx.month));
-          return [...monthRows, ...otherMonths];
-        });
-        if (p2pRes.success && Array.isArray(p2pRes.rows)) {
-          mergeP2PRows(p2pRes.rows);
-        }
-        // People are NOT derived from the rows: the Config list is the only source of truth.
-        // Re-adding names found in rows would bring deleted people back on every refresh.
-      }
-
-      setRefreshState(expRes.success && cfgRes.success ? 'ok' : 'error');
     },
-    [activeMonth, applyServerConfigs, mergeP2PRows]
+    [loadFromSheet]
   );
 
+  // ── Initial Load ──
   useEffect(() => {
-    refreshFromSheet(activeMonth);
-  }, [activeMonth, refreshFromSheet]);
+    refreshFromSheet().finally(() => setIsInitialLoading(false));
+  }, [refreshFromSheet]);
 
   // Once all queued writes have reached the sheet, pull a fresh copy
   const prevPendingRef = useRef(outbox.pending);
   useEffect(() => {
     if (prevPendingRef.current > 0 && outbox.pending === 0) {
-      refreshFromSheet(activeMonth, { silent: true });
+      refreshFromSheet({ silent: true });
     }
     prevPendingRef.current = outbox.pending;
-  }, [outbox.pending, activeMonth, refreshFromSheet]);
+  }, [outbox.pending, refreshFromSheet]);
 
   // ── Access key: validate against the server before storing it on this device ──
   const unlock = useCallback(
@@ -452,11 +472,11 @@ export function AppProvider({ children }) {
       setApiToken(key);
       setAuthRequired(false);
       retryOutbox();
-      await loadInitialData();
-      if (activeMonth) refreshFromSheet(activeMonth);
+      inFlightRef.current = null; // a request sent with the old key would lock the app again
+      await refreshFromSheet();
       return { ok: true };
     },
-    [activeMonth, loadInitialData, refreshFromSheet]
+    [refreshFromSheet]
   );
 
   // Forget the access key on this device (local data and queued changes are kept)
@@ -465,29 +485,35 @@ export function AppProvider({ children }) {
     setAuthRequired(true);
   }, []);
 
-  // ── Auto-Sync across devices on tab focus & every 30s while visible ──
+  // ── Auto-Sync across devices on tab focus & every 2 minutes while visible ──
   useEffect(() => {
     const syncSilently = () => {
       if (document.visibilityState === 'visible') {
-        refreshFromSheet(activeMonth, { silent: true });
+        refreshFromSheet({ silent: true });
       }
     };
 
     window.addEventListener('focus', syncSilently);
     document.addEventListener('visibilitychange', syncSilently);
-    const intervalId = setInterval(syncSilently, 30000);
+    const intervalId = setInterval(syncSilently, REFRESH_INTERVAL_MS);
 
     return () => {
       window.removeEventListener('focus', syncSilently);
       document.removeEventListener('visibilitychange', syncSilently);
       clearInterval(intervalId);
     };
-  }, [activeMonth, refreshFromSheet]);
+  }, [refreshFromSheet]);
+
+  // Month configs with carry-forwards calculated from the months before them
+  const liveConfigs = useMemo(
+    () => withAutoCarries(monthsConfig, transactions, isLedgerComplete),
+    [monthsConfig, transactions, isLedgerComplete]
+  );
 
   // Current Month Data
   const currentMonthData = useMemo(() => {
-    if (activeMonth && monthsConfig[activeMonth]) {
-      return monthsConfig[activeMonth];
+    if (activeMonth && liveConfigs[activeMonth]) {
+      return liveConfigs[activeMonth];
     }
     // Clean empty fallback
     return {
@@ -500,7 +526,7 @@ export function AppProvider({ children }) {
         SBI: { name: 'SBI Bank', subtitle: 'Daily UPI & Stocks', balance: 0, prevCarry: 0 },
       },
     };
-  }, [monthsConfig, activeMonth]);
+  }, [liveConfigs, activeMonth]);
 
   // Available Months List
   const availableMonths = useMemo(() => {
@@ -588,7 +614,7 @@ export function AppProvider({ children }) {
 
       const updatedPeople = [...people, trimmed];
       setPeople(updatedPeople);
-      enqueue({ type: 'savePeople', people: updatedPeople });
+      enqueue({ type: 'savePeople', people: updatedPeople, changes: [{ add: trimmed }] });
     },
     [people]
   );
@@ -603,37 +629,25 @@ export function AppProvider({ children }) {
 
       const updatedPeople = people.filter((p) => !samePerson(p, trimmed));
       setPeople(updatedPeople);
-      enqueue({ type: 'savePeople', people: updatedPeople });
+      enqueue({ type: 'savePeople', people: updatedPeople, changes: [{ remove: trimmed }] });
     },
     [people]
   );
 
-  // ── Carry Forward: closing figures of the month before `monthKey` ──
-  // Returns { fromMonth, prevCarries, banks: { HDFC, SBI } } or null if no earlier month exists.
+  // ── Carry Forward preview for a month that doesn't exist yet ──
+  // Returns { fromMonth, prevCarries, banks: { HDFC, SBI } } or null if there is no
+  // earlier month. Existing months get theirs from liveConfigs.
   const getCarryForward = useCallback(
-    async (monthKey) => {
-      const prevKey = findPreviousMonthKey(monthKey, Object.keys(monthsConfig));
-      if (!prevKey) return null;
-
-      const localRows = transactions.filter(
-        (tx) => tx.month && tx.month.toLowerCase() === prevKey.toLowerCase()
+    (monthKey) => {
+      const fromMonth = findPreviousMonthKey(monthKey, Object.keys(liveConfigs));
+      if (!fromMonth) return null;
+      const closing = computeMonthClosing(
+        liveConfigs[fromMonth],
+        rowsOfMonth(transactions, fromMonth)
       );
-      let rows = localRows;
-      // Prefer fresh rows from the sheet so the carry reflects the full previous month
-      const res = await fetchSheetExpenses(prevKey);
-      if (res.success && !res.offline && Array.isArray(res.rows)) {
-        rows = overlayPendingRows(
-          res.rows.map((tx) => ({ ...tx, month: prevKey })),
-          (op) =>
-            (op.type === 'upsertExpense' || op.type === 'deleteExpense') &&
-            sameSheet(op.sheetName, prevKey)
-        );
-      }
-
-      const closing = computeMonthClosing(monthsConfig[prevKey], rows);
-      return { fromMonth: prevKey, ...closing };
+      return { fromMonth, ...closing };
     },
-    [monthsConfig, transactions]
+    [liveConfigs, transactions]
   );
 
   // ── Month Management (Syncs to Google Sheets "Config" Tab) ──
@@ -673,6 +687,7 @@ export function AppProvider({ children }) {
         ...updatedFields,
         name: activeMonth,
       };
+      delete updatedConfig.carryFrom; // calculated, not a setting
 
       setMonthsConfig((prev) => ({
         ...prev,
@@ -713,6 +728,7 @@ export function AppProvider({ children }) {
   }, []);
 
   // ── Save Expense (local first, then queued for Google Sheets via the outbox) ──
+  // `expenseData.month` is the month of the entry's date, not the month being viewed.
   const saveExpense = useCallback(
     async (expenseData) => {
       const isEdit = Boolean(modalState.mode === 'edit' && modalState.editingExpense);
@@ -721,14 +737,15 @@ export function AppProvider({ children }) {
             ...modalState.editingExpense,
             ...expenseData,
             amount: Number(expenseData.amount) || 0,
-            month: modalState.editingExpense.month || activeMonth,
+            month: expenseData.month || modalState.editingExpense.month || activeMonth,
           }
         : {
             id: `tx_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-            month: activeMonth,
             ...expenseData,
+            month: expenseData.month || activeMonth,
             amount: Number(expenseData.amount) || 0,
           };
+      const previousMonth = isEdit ? modalState.editingExpense.month || activeMonth : '';
 
       // If person is new and this is a P2P transaction, add them. Editing an old entry without
       // changing its person must not bring back someone who was deleted from the list.
@@ -770,6 +787,10 @@ export function AppProvider({ children }) {
         sheetName: savedRecord.month || activeMonth,
         tx: savedRecord,
       });
+      // The date moved it to another month: remove the old row, after the new one is written
+      if (isEdit && !sameSheet(previousMonth, savedRecord.month)) {
+        enqueue({ type: 'deleteExpense', sheetName: previousMonth, rowId: savedRecord.id });
+      }
       if (orphanedPartner) {
         enqueue({
           type: 'deleteExpense',
@@ -786,7 +807,7 @@ export function AppProvider({ children }) {
   // (same row IDs, so the sheet rows are updated, not duplicated). Editing a non-transfer
   // row, or a legacy single-row transfer, into a transfer replaces it with a new pair.
   const saveTransfer = useCallback(
-    async ({ date, fromBank, toBank, amount, description }) => {
+    async ({ date, month: dateMonth, fromBank, toBank, amount, description }) => {
       const editing =
         modalState.mode === 'edit' && modalState.editingExpense ? modalState.editingExpense : null;
       const desc = description?.trim() || `Self Transfer: ${fromBank} ➔ ${toBank}`;
@@ -813,7 +834,8 @@ export function AppProvider({ children }) {
         inId = `tx_${now}_in_${rand}`;
         pairId = `xfer_${now}_${rand}`;
       }
-      const month = (editing && editing.month) || activeMonth;
+      const previousMonth = (editing && editing.month) || activeMonth;
+      const month = dateMonth || previousMonth;
 
       const base = {
         transferPairId: pairId,
@@ -846,6 +868,12 @@ export function AppProvider({ children }) {
       closeModal();
       enqueue({ type: 'upsertExpense', sheetName: month, tx: outRecord });
       enqueue({ type: 'upsertExpense', sheetName: month, tx: inRecord });
+      // The date moved the pair to another month: remove both old rows
+      if (isPairEdit && !sameSheet(previousMonth, month)) {
+        [outId, inId].forEach((rowId) =>
+          enqueue({ type: 'deleteExpense', sheetName: previousMonth, rowId })
+        );
+      }
       replaced.forEach((row) =>
         enqueue({ type: 'deleteExpense', sheetName: row.month || activeMonth, rowId: row.id })
       );
@@ -880,8 +908,8 @@ export function AppProvider({ children }) {
 
   const retrySync = useCallback(() => {
     retryOutbox();
-    if (activeMonth) refreshFromSheet(activeMonth);
-  }, [activeMonth, refreshFromSheet]);
+    refreshFromSheet();
+  }, [refreshFromSheet]);
 
   const value = {
     activeMonth,
@@ -896,6 +924,7 @@ export function AppProvider({ children }) {
     addMonth,
     updateCurrentMonthConfig,
     getCarryForward,
+    isLedgerComplete,
     transactions: currentMonthTransactions,
     sectionMetrics,
     peopleMetrics,

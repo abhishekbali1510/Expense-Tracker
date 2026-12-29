@@ -180,9 +180,13 @@ export default function Dashboard() {
           {Object.entries(sectionMetrics).map(([key, sec]) => {
             const isNegativeRemaining = sec.remaining < 0;
             const isNegativeCarry = sec.prevCarry < 0;
+            // Share of everything available this month (budget + carry), to match Remaining
+            const available = sec.allocated + sec.prevCarry;
             const percentUsed =
-              sec.allocated > 0
-                ? Math.min(100, Math.round((sec.spent / sec.allocated) * 100))
+              available > 0
+                ? Math.max(0, Math.min(100, Math.round((sec.spent / available) * 100)))
+                : isNegativeRemaining
+                ? 100
                 : 0;
 
             return (

@@ -92,6 +92,10 @@ export function getLastWriteAt() {
   return lastWriteAt;
 }
 
+/** Same P2P person: case and surrounding spaces are ignored. */
+export const samePerson = (a, b) =>
+  String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+
 const sameSheet = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
 
 function makeId() {
@@ -137,8 +141,11 @@ export function enqueue(op) {
     );
     next = [...next, { ...op, id: makeId(), createdAt: Date.now() }];
   } else if (op.type === 'savePeople') {
-    next = next.filter((o) => !(isPending(o) && o.type === 'savePeople'));
-    next = [...next, { ...op, id: makeId(), createdAt: Date.now() }];
+    // Keep every add/remove, since the server applies them one by one
+    const merge = (o) => isPending(o) && o.type === 'savePeople' && Array.isArray(o.changes);
+    const changes = [...next.filter(merge).flatMap((o) => o.changes), ...op.changes];
+    next = next.filter((o) => !merge(o));
+    next = [...next, { ...op, changes, id: makeId(), createdAt: Date.now() }];
   } else {
     throw new Error(`Unknown outbox op type: ${op.type}`);
   }
@@ -159,7 +166,7 @@ function sendOp(op) {
     case 'saveConfig':
       return saveMonthConfig(op.config);
     case 'savePeople':
-      return savePeopleConfig(op.people);
+      return savePeopleConfig(op.people, op.changes);
     default:
       return Promise.resolve({ success: false, error: `Unknown op type ${op.type}` });
   }
@@ -232,6 +239,7 @@ export function retryNow() {
 }
 
 if (typeof window !== 'undefined') {
+  flush(); // send anything left over from the last session
   window.addEventListener('online', retryNow);
   window.addEventListener('focus', () => {
     if (queue.length > 0 && !flushing) flush();
@@ -240,30 +248,24 @@ if (typeof window !== 'undefined') {
 
 /**
  * Apply pending expense ops on top of rows fetched from the sheet, so rows that are
- * still waiting to sync are neither lost nor resurrected by a refresh.
+ * still waiting to sync are neither lost nor resurrected by a refresh. Rows are matched by
+ * ID and month, because an entry moving between months is an upsert plus a delete of one ID.
  *
  * @param {Array} rows - Rows fetched from the server (already normalized)
- * @param {(op: object) => boolean} opFilter - Which pending ops apply to this row set
  */
-export function overlayPendingRows(rows, opFilter) {
+export function overlayPendingRows(rows) {
   let result = rows;
   for (const op of queue) {
-    if (!opFilter(op)) continue;
     if (op.type === 'upsertExpense') {
-      const exists = result.some((r) => r.id === op.tx.id);
-      result = exists
-        ? result.map((r) => (r.id === op.tx.id ? op.tx : r))
+      const isRow = (r) => r.id === op.tx.id && sameSheet(r.month, op.sheetName);
+      result = result.some(isRow)
+        ? result.map((r) => (isRow(r) ? op.tx : r))
         : [op.tx, ...result];
     } else if (op.type === 'deleteExpense') {
-      result = result.filter((r) => r.id !== op.rowId);
+      result = result.filter((r) => !(r.id === op.rowId && sameSheet(r.month, op.sheetName)));
     }
   }
   return result;
-}
-
-/** Row IDs with a pending delete (any sheet). */
-export function getPendingDeleteIds() {
-  return new Set(queue.filter((o) => o.type === 'deleteExpense').map((o) => o.rowId));
 }
 
 /** Latest pending config per month name (lower-cased key). */
@@ -275,12 +277,18 @@ export function getPendingConfigs() {
   return map;
 }
 
-/** Pending people list, or null if none pending. */
-export function getPendingPeople() {
-  for (let i = queue.length - 1; i >= 0; i--) {
-    if (queue[i].type === 'savePeople') return queue[i].people;
-  }
-  return null;
+/** The server's people list with adds/removes that are still waiting to sync applied on top. */
+export function overlayPendingPeople(serverPeople) {
+  return queue
+    .filter((o) => o.type === 'savePeople')
+    .reduce((list, op) => {
+      // Queued by an older app version: holds the full list only
+      if (!Array.isArray(op.changes)) return op.people;
+      return op.changes.reduce((acc, c) => {
+        if (c.remove) return acc.filter((p) => !samePerson(p, c.remove));
+        return acc.some((p) => samePerson(p, c.add)) ? acc : [...acc, c.add];
+      }, list);
+    }, serverPeople);
 }
 
 export { sameSheet };

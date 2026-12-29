@@ -82,13 +82,13 @@ P2P transfers (lent/borrowed/repaid) are tracked separately outside the budget s
 
 ```
 UI change → local state (localStorage) → outbox queue → POST (with access key) → Apps Script → Google Sheets
-                                                          GET  (with access key) ← refresh (30s / focus)
+                                                          GET  (with access key) ← refresh (2 min / focus)
 ```
 
 Each month gets a sheet tab named `MMM-YYYY` (e.g., `Nov-2026`) with columns:
 `Row ID | Date | Section | Description | Bank Account | Amount | Flow | Person | Budget Impact`
 
-A `Config` tab holds per-month settings (base income, splits, carry-forwards, bank balances) and the P2P people list.
+A `Config` tab holds per-month settings (base income, splits, the first month's carry-forwards, bank balances) and the P2P people list.
 
 ## License
 

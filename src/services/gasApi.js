@@ -178,13 +178,47 @@ export async function deleteExpenseFromSheet(tabName, rowId) {
   });
 }
 
+// Set once the deployed script turns out to be older than `getSnapshot`
+let lacksSnapshot = false;
+
 /**
- * Fetch monthly transactions from the Google Sheet Web App (doGet).
+ * Fetch everything the app shows in one request: month configs, people and every entry.
  *
- * @param {string} tabName
+ * @param {string} [knownRev] - `rev` of the copy already held. If nothing changed since, the
+ *   answer is just `{ success: true, unchanged: true }`.
+ * @returns {Promise<object>} `{ success, rev?, unchanged?, configs?, people?, rows? }`. `rows` is
+ *   present only if every month could be read, since carry-forwards need the full ledger.
  */
-export function fetchSheetExpenses(tabName) {
-  return getFromGAS({ action: 'getExpenses', sheetName: tabName }, { rows: [] });
+export async function fetchSnapshot(knownRev) {
+  if (!lacksSnapshot) {
+    const params = { action: 'getSnapshot' };
+    if (knownRev) params.rev = knownRev;
+    const res = await getFromGAS(params, {});
+    if (res.error !== 'Unknown GET action') return res;
+    lacksSnapshot = true;
+  }
+
+  // Script deployed before `getSnapshot` existed: read month by month, plus `getAllP2P` for
+  // rows in tabs without a config
+  const cfgRes = await fetchAllConfigs();
+  if (!cfgRes.success) return { ...cfgRes, configs: undefined };
+  const { configs, people } = cfgRes;
+  const [p2pRes, ...monthResults] = await Promise.all([
+    getFromGAS({ action: 'getAllP2P' }, { rows: [] }),
+    ...Object.keys(configs).map((m) =>
+      getFromGAS({ action: 'getExpenses', sheetName: m }, { rows: [] })
+    ),
+  ]);
+  const failed = [p2pRes, ...monthResults].find((r) => !r.success);
+  if (failed) return { ...failed, configs, people, rows: undefined };
+  const rows = monthResults.flatMap((r) => r.rows);
+  const seen = new Set(rows.map((r) => r.id));
+  return {
+    success: true,
+    configs,
+    people,
+    rows: [...rows, ...p2pRes.rows.filter((r) => !seen.has(r.id))],
+  };
 }
 
 /**
@@ -194,13 +228,6 @@ export function fetchSheetExpenses(tabName) {
  */
 export function fetchAllConfigs(tokenOverride) {
   return getFromGAS({ action: 'getConfigs' }, { configs: {}, people: [] }, tokenOverride);
-}
-
-/**
- * Fetch all P2P transactions across all monthly sheet tabs (doGet).
- */
-export function fetchAllP2PExpenses() {
-  return getFromGAS({ action: 'getAllP2P' }, { rows: [] });
 }
 
 /**
@@ -215,8 +242,10 @@ export async function saveMonthConfig(config) {
 /**
  * Save the P2P people list inside the "Config" sheet tab (doPost).
  *
- * @param {string[]} people - List of person names
+ * @param {string[]} people - Full list, used if the sheet has no list yet (or by older scripts)
+ * @param {Array<{add?: string, remove?: string}>} [changes] - What changed on this device. The
+ *   server applies these to the list in the sheet, keeping names added by other devices.
  */
-export async function savePeopleConfig(people) {
-  return postToGAS('savePeople', { people });
+export async function savePeopleConfig(people, changes) {
+  return postToGAS('savePeople', { people, changes });
 }
