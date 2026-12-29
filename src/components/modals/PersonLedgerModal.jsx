@@ -1,10 +1,13 @@
 import { useData, useUI } from '../../hooks';
 import { usesSavings } from '../../domain/budget';
+import { searchTransactions } from '../../domain/search';
 import { formatCurrency, formatDisplayDate } from '../../utils/helpers';
+import SearchBox from '../SearchBox.jsx';
 
 export default function PersonLedgerModal() {
   const { peopleMetrics, p2pScope, setP2pScope, activeMonth } = useData();
-  const { activePersonLedger, setActivePersonLedger, openAddModal, openEditModal } = useUI();
+  const { activePersonLedger, setActivePersonLedger, openAddModal, openEditModal, searchText } =
+    useUI();
 
   if (!activePersonLedger) return null;
 
@@ -15,6 +18,9 @@ export default function PersonLedgerModal() {
     outflow: 0,
     net: 0,
   };
+  const total = metric.transactions.length;
+  const isSearching = Boolean(searchText.trim());
+  const entries = searchTransactions(metric.transactions, searchText);
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center sm:items-center p-0 sm:p-4">
@@ -24,8 +30,9 @@ export default function PersonLedgerModal() {
         className="fixed inset-0 bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm transition-opacity"
       />
 
-      {/* Modal / Bottom Sheet */}
-      <div className="relative w-full sm:max-w-xl mx-auto max-h-[85vh] rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
+      {/* Modal / Bottom Sheet. Full height while searching on a phone, so the search box
+          doesn't slide down behind the keyboard as the list gets shorter. */}
+      <div className={`relative w-full sm:max-w-xl mx-auto max-h-[85vh] ${searchText ? 'max-sm:h-[85vh]' : ''} max-sm:has-[input:focus]:h-[85vh] rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden`}>
         {/* Header */}
         <div className="flex-none p-4 border-b border-slate-200 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-950/50">
           <div className="flex items-center justify-between">
@@ -112,7 +119,7 @@ export default function PersonLedgerModal() {
         {/* Action Bar */}
         <div className="flex-none px-4 py-2 bg-slate-50/80 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800/60 flex items-center justify-between">
           <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-            Transaction History ({metric.transactions.length})
+            Transaction History ({isSearching ? `${entries.length} of ${total}` : total})
           </span>
           <button
             onClick={() => {
@@ -125,16 +132,20 @@ export default function PersonLedgerModal() {
           </button>
         </div>
 
+        <SearchBox />
+
         {/* Scrollable Transaction Ledger (Scrollable as per Point 9) */}
         <div className="flex-1 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800/60 p-2">
-          {metric.transactions.length === 0 ? (
+          {entries.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-500">
-              {p2pScope === 'overall'
+              {isSearching
+                ? `No entries match "${searchText.trim()}".`
+                : p2pScope === 'overall'
                 ? `No transactions recorded with ${metric.name} yet.`
                 : `No transactions recorded with ${metric.name} for ${activeMonth || 'this month'} yet.`}
             </div>
           ) : (
-            metric.transactions.map((tx) => {
+            entries.map((tx) => {
               const isReceived = tx.flow === 'in';
               return (
                 <div

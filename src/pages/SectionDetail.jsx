@@ -1,6 +1,8 @@
 import { useParams, useNavigate } from 'react-router-dom';
 import { useData, useUI } from '../hooks';
+import SearchBox from '../components/SearchBox.jsx';
 import { getBank, BANKS } from '../config/banks';
+import { searchTransactions } from '../domain/search';
 import { formatCurrency, formatDisplayDate } from '../utils/helpers';
 
 const bankBadge = (key) => (getBank(key) || BANKS[0]).colors.badge;
@@ -9,7 +11,7 @@ export default function SectionDetail() {
   const { sectionKey } = useParams();
   const navigate = useNavigate();
   const { sectionMetrics } = useData();
-  const { openAddModal, openEditModal } = useUI();
+  const { openAddModal, openEditModal, searchText } = useUI();
 
   const currentKey = (sectionKey || 'essentials').trim().toLowerCase();
   const section = sectionMetrics[currentKey] || sectionMetrics.essentials;
@@ -21,7 +23,15 @@ export default function SectionDetail() {
     { key: 'savings', label: 'Savings' },
   ];
 
+  const isSearching = Boolean(searchText.trim());
+  const entries = searchTransactions(section.transactions, searchText);
   const hasPrevCarry = section.prevCarry !== 0;
+  const itemCount = isSearching
+    ? `${entries.length} of ${section.transactions.length} items`
+    : `${section.transactions.length + (hasPrevCarry ? 1 : 0)} items`;
+  const emptyMessage = isSearching
+    ? `No entries match "${searchText.trim()}".`
+    : `No transactions logged in ${section.label} for this month yet.`;
 
   return (
     <div
@@ -140,7 +150,7 @@ export default function SectionDetail() {
           <div className="flex items-center gap-2">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">Transactions</h2>
             <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-400">
-              {section.transactions.length + (hasPrevCarry ? 1 : 0)} items
+              {itemCount}
             </span>
           </div>
 
@@ -152,15 +162,17 @@ export default function SectionDetail() {
           </button>
         </div>
 
+        <SearchBox />
+
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
           {/* Mobile Compact List (Zero Horizontal Scroll) */}
           <div className="sm:hidden divide-y divide-slate-200 dark:divide-slate-800/60">
-            {section.transactions.length === 0 ? (
+            {entries.length === 0 ? (
               <div className="px-4 py-10 text-center text-xs text-slate-500">
-                No transactions logged in {section.label} for this month yet.
+                {emptyMessage}
               </div>
             ) : (
-              section.transactions.map((tx) => (
+              entries.map((tx) => (
                 <div
                   key={tx.id}
                   className="flex items-center justify-between gap-2.5 px-3.5 py-2.5 transition hover:bg-slate-50 dark:hover:bg-slate-800/40"
@@ -209,7 +221,7 @@ export default function SectionDetail() {
               ))
             )}
 
-            {hasPrevCarry && (
+            {hasPrevCarry && !isSearching && (
               <div className="flex items-center justify-between gap-2 bg-rose-50 dark:bg-rose-950/15 px-3.5 py-2.5">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
@@ -241,14 +253,14 @@ export default function SectionDetail() {
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
               {/* Transactions List */}
-              {section.transactions.length === 0 ? (
+              {entries.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-5 py-10 text-center text-slate-500">
-                    No transactions logged in {section.label} for this month yet.
+                    {emptyMessage}
                   </td>
                 </tr>
               ) : (
-                section.transactions.map((tx) => (
+                entries.map((tx) => (
                   <tr key={tx.id} className="transition hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="whitespace-nowrap px-5 py-3 text-xs font-medium text-slate-600 dark:text-slate-300">
                       {formatDisplayDate(tx.date)}
@@ -293,7 +305,7 @@ export default function SectionDetail() {
               )}
 
               {/* Pinned Last Row: Previous Month Carry Forward (if non-zero) */}
-              {hasPrevCarry && (
+              {hasPrevCarry && !isSearching && (
                 <tr className="bg-rose-50 dark:bg-rose-950/15 font-medium">
                   <td className="whitespace-nowrap px-5 py-3 text-xs text-rose-600 dark:text-rose-300">
                     <span className="rounded bg-rose-500/20 px-1.5 py-0.5 font-bold">Prev</span>

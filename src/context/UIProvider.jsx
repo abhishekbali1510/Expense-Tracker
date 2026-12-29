@@ -15,6 +15,9 @@ export default function UIProvider({ children }) {
   const [activePersonLedger, setActivePersonLedger] = useState(null); // person name or null
   const [activeBankLedger, setActiveBankLedger] = useState(null); // bank key or null
 
+  // Shared by all entry lists. In memory only, so the app always opens unfiltered.
+  const [searchText, setSearchText] = useState('');
+
   const openAddModal = useCallback((section = DEFAULT_SECTION, person = '') => {
     setModalState({
       isOpen: true,
@@ -51,6 +54,8 @@ export default function UIProvider({ children }) {
       setActivePersonLedger,
       activeBankLedger,
       setActiveBankLedger,
+      searchText,
+      setSearchText,
     }),
     [
       modalState,
@@ -60,6 +65,7 @@ export default function UIProvider({ children }) {
       isMonthConfigModalOpen,
       activePersonLedger,
       activeBankLedger,
+      searchText,
     ]
   );
   return <UIContext.Provider value={value}>{children}</UIContext.Provider>;

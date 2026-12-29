@@ -102,11 +102,12 @@ Expense Tracker/
     ├── domain/               # Pure calculations, no React or storage (unit tested)
     │   ├── budget.js         # Budgets, bank balances, month closing, automatic carry-forward
     │   ├── people.js         # P2P totals per person, name matching
+    │   ├── search.js         # searchTransactions(): the filter behind the search box
     │   └── transactions.js   # Row normalising, opening-balance marker
     ├── context/
     │   ├── AppProvider.jsx   # Combines the three providers below
     │   ├── DataProvider.jsx  # Months, entries, people, calculated figures and all actions
-    │   ├── UIProvider.jsx    # Which modal is open
+    │   ├── UIProvider.jsx    # Which modal is open, and the search text
     │   ├── ThemeProvider.jsx # Light / dark
     │   └── contexts.js       # Contexts and their hooks (re-exported from src/hooks)
     ├── services/
@@ -118,6 +119,7 @@ Expense Tracker/
     │   ├── helpers.js        # Currency formatters (₹ INR), date helpers, validators
     │   └── storage.js        # readJSON(): safe localStorage reads with a fallback
     ├── components/
+    │   ├── SearchBox.jsx     # Search box above every entry list
     │   ├── layout/
     │   │   ├── Layout.jsx    # App shell; shows AccessGate instead of pages while locked
     │   │   ├── Header.jsx    # Month picker, sync indicator (unsynced count + Retry)
@@ -264,7 +266,13 @@ The service worker precaches only the app shell. **Apps Script responses are int
    * `withAutoCarries()` in `src/domain/budget.js` calculates this from the oldest month forward. Nothing is written to the sheet. "The month before" is the nearest earlier configured month, so a gap is skipped.
    * The **first month** has nothing before it, so its carries are typed in Settings. In all other months the carry fields are read-only.
    * A bank's starting balance is added **on top of** the carry, so it should be 0 in later months unless extra money really came in.
-10. **PWA Scrollbar Fix**:
+10. **Search**:
+   * The box sits above the entries in a budget section, a bank passbook and a person's history. It filters only what that list already shows: the selected month, the passbook tab, or the person's Overall / month choice.
+   * Every typed word must match (`searchTransactions()` in `src/domain/search.js`). A word matches if the description, person or date contains it, ignoring capitals. There is no spelling correction.
+   * A plain number matches the exact amount (`500` finds ₹500, not ₹1,500) or a number in the description. It never matches a date; use `12-nov` or `nov`.
+   * The text is shared by all lists and stays until cleared with ✕. It is kept in memory only, so a reload starts empty.
+   * Totals and balances are never filtered. Counts show "4 of 12", and the carry-forward row is hidden while searching.
+11. **PWA Scrollbar Fix**:
    * Tailwind CSS v4 requires `-ms-overflow-style: none !important; scrollbar-width: none !important;` and `::-webkit-scrollbar { display: none !important; }` defined under `.no-scrollbar` in [`src/index.css`](file:///c:/Users/LENOVO/Desktop/Abhishek/Projects/Expense%20Tracker/src/index.css). Standard Tailwind `[&::-webkit-scrollbar]:hidden` is invalid CSS.
 
 ---

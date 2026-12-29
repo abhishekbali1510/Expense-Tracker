@@ -10,6 +10,7 @@ A **mobile-first Progressive Web App** for tracking personal expenses. It splits
 - **Bank balances**: a passbook per bank, and transfers between your own accounts.
 - **P2P**: who owes whom, across all months or just one.
 - **Automatic carry-forward**: each month opens with the closing figures of the month before. Changing an old entry updates every later month.
+- **Search**: filter any budget section, bank passbook or person's history by description, amount, person or date.
 - **Works offline**: changes are saved on the device first and sent when you're back online.
 - **Several devices**: other devices' changes appear when you return to the app, and every 2 minutes while it's open.
 
