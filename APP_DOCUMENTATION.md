@@ -83,7 +83,7 @@ Expense Tracker/
 │   └── Code.test.js          # Runs Code.gs against an in-memory spreadsheet
 ├── public/
 │   ├── _redirects            # SPA routing rewrite for Netlify
-│   ├── favicon.svg           # Scalable SVG logo
+│   ├── favicon.svg           # Logo (budget ring + receipt); also shown in the header. The PNGs are drawn from it
 │   ├── apple-touch-icon.png  # 180x180 iOS home screen icon
 │   └── icons/                # High-res PWA launcher icons
 │       ├── icon-192x192.png  # Chrome / Android launcher

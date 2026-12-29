@@ -30,9 +30,7 @@ export default function Header() {
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-4">
         {/* Left: Brand Logo & Title */}
         <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 via-sky-500 to-blue-600 text-sm sm:text-base font-black text-white dark:text-slate-950 shadow-md shadow-sky-500/20">
-            ₹
-          </div>
+          <img src="/favicon.svg" alt="" className="h-9 w-9 sm:h-10 sm:w-10" />
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-white leading-tight">
