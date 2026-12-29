@@ -17,7 +17,7 @@ export default function Layout() {
   const { isLocked } = useSync();
 
   return (
-    <div className="h-[100dvh] md:h-screen w-full flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden select-none transition-colors duration-200">
+    <div className="h-[100dvh] md:h-screen min-[105rem]:h-full w-full flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden select-none transition-colors duration-200">
       {/* 1. Header (Responsive desktop navbar & clean mobile header) */}
       <Header />
 

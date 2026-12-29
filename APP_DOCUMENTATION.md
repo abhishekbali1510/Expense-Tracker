@@ -275,6 +275,10 @@ The service worker precaches only the app shell. **Apps Script responses are int
 11. **PWA Scrollbar Fix**:
    * Tailwind CSS v4 requires `-ms-overflow-style: none !important; scrollbar-width: none !important;` and `::-webkit-scrollbar { display: none !important; }` defined under `.no-scrollbar` in [`src/index.css`](file:///c:/Users/LENOVO/Desktop/Abhishek/Projects/Expense%20Tracker/src/index.css). Standard Tailwind `[&::-webkit-scrollbar]:hidden` is invalid CSS.
 
+12. **Large Monitors**:
+   * From 1680px wide, `#root` is enlarged with CSS `zoom` (1.25, 1.4 or 1.8 by window size, in `src/index.css`), so the laptop layout fills the screen. Smaller windows are unchanged.
+   * `vh` and `vw` grow with zoom, so any `vh` height also needs a percentage version from that width (`min-[105rem]:max-h-[88%]`; 105rem = 1680px, in rem so it sorts after `md`).
+
 ---
 
 ## 6. How to Run, Test & Deploy

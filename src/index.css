@@ -20,6 +20,21 @@ html, body, #root {
   overscroll-behavior: none;
 }
 
+/*
+ * Monitors: enlarge the whole app instead of leaving empty space around it. Laptops and
+ * phones are below these sizes. vh/vw units grow with zoom too, so from 1680px wide
+ * heights use percentages (min-[105rem]:...).
+ */
+@media (min-width: 1680px) and (min-height: 760px) {
+  #root { zoom: 1.25; }
+}
+@media (min-width: 1880px) and (min-height: 850px) {
+  #root { zoom: 1.4; }
+}
+@media (min-width: 2500px) and (min-height: 1100px) {
+  #root { zoom: 1.8; }
+}
+
 /* Smooth scrolling, respecting user preference */
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }

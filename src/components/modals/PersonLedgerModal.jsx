@@ -32,7 +32,7 @@ export default function PersonLedgerModal() {
 
       {/* Modal / Bottom Sheet. Full height while searching on a phone, so the search box
           doesn't slide down behind the keyboard as the list gets shorter. */}
-      <div className={`relative w-full sm:max-w-xl mx-auto max-h-[85vh] ${searchText ? 'max-sm:h-[85vh]' : ''} max-sm:has-[input:focus]:h-[85vh] rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden`}>
+      <div className={`relative w-full sm:max-w-xl mx-auto max-h-[85vh] min-[105rem]:max-h-[85%] ${searchText ? 'max-sm:h-[85vh]' : ''} max-sm:has-[input:focus]:h-[85vh] rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden`}>
         {/* Header */}
         <div className="flex-none p-4 border-b border-slate-200 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-950/50">
           <div className="flex items-center justify-between">

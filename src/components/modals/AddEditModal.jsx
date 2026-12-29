@@ -187,7 +187,7 @@ export default function AddEditModal() {
       {/* Modal Dialog */}
       <div
         style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
-        className="relative w-full max-w-md mx-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-2xl shadow-black/20 dark:shadow-black/80 max-h-[95vh] overflow-y-auto no-scrollbar"
+        className="relative w-full max-w-md mx-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-2xl shadow-black/20 dark:shadow-black/80 max-h-[95vh] min-[105rem]:max-h-full overflow-y-auto no-scrollbar"
       >
         {/* Header */}
         <div className="mb-2 flex items-center justify-between">
