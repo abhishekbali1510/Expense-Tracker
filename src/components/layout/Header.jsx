@@ -1,20 +1,11 @@
 import { NavLink } from 'react-router-dom';
-import { useApp } from '../../hooks';
+import { useData, useSync, useUI } from '../../hooks';
 import { formatCurrency } from '../../utils/helpers';
 
 export default function Header() {
-  const {
-    activeMonth,
-    setActiveMonth,
-    availableMonths,
-    currentMonthData,
-    syncStatus,
-    pendingCount,
-    syncError,
-    retrySync,
-    openAddModal,
-    setIsMonthConfigModalOpen,
-  } = useApp();
+  const { activeMonth, setActiveMonth, availableMonths, currentMonthData } = useData();
+  const { syncStatus, pendingCount, syncError, retrySync } = useSync();
+  const { openAddModal, setIsMonthConfigModalOpen } = useUI();
 
   const unsynced = `${pendingCount} unsynced`;
   const status = {

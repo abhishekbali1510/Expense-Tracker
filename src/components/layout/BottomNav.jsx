@@ -1,8 +1,8 @@
 import { NavLink } from 'react-router-dom';
-import { useApp } from '../../hooks';
+import { useUI } from '../../hooks';
 
 export default function BottomNav() {
-  const { openAddModal } = useApp();
+  const { openAddModal } = useUI();
 
   return (
     <nav className="md:hidden flex-none border-t border-slate-200 dark:border-slate-800/80 bg-white/95 dark:bg-slate-950/95 backdrop-blur-lg pb-[var(--sab)] z-30 transition-colors duration-200">

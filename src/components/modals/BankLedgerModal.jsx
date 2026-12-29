@@ -1,22 +1,14 @@
 import { useState, useMemo } from 'react';
-import { useApp } from '../../hooks';
+import { useData, useUI } from '../../hooks';
 import { formatCurrency, formatDisplayDate } from '../../utils/helpers';
 
 export default function BankLedgerModal() {
-  const {
-    activeBankLedger,
-    setActiveBankLedger,
-    banks,
-    currentMonthData,
-    transactions,
-    activeMonth,
-    openAddModal,
-    openEditModal,
-  } = useApp();
+  const { banks, transactions, activeMonth } = useData();
+  const { activeBankLedger, setActiveBankLedger, openAddModal, openEditModal } = useUI();
 
   const [filter, setFilter] = useState('all'); // 'all' | 'transfer' | 'expense' | 'inflow'
 
-  const bankName = activeBankLedger; // 'HDFC' | 'SBI'
+  const bankName = activeBankLedger; // bank key
   const bankData = bankName ? banks[bankName] : null;
 
   // Filter all transactions for this bank account in the active month
@@ -24,7 +16,7 @@ export default function BankLedgerModal() {
     if (!bankName) return [];
     return transactions.filter(
       (tx) =>
-        String(tx.bankAccount || '').trim().toUpperCase() === bankName &&
+        String(tx.bankAccount || '').trim().toUpperCase() === bankName.toUpperCase() &&
         (!tx.month || tx.month.toLowerCase() === (activeMonth || '').toLowerCase())
     );
   }, [transactions, bankName, activeMonth]);
@@ -64,10 +56,8 @@ export default function BankLedgerModal() {
 
   if (!activeBankLedger || !bankData) return null;
 
-  const isHDFC = bankName === 'HDFC';
-  const baseIncome = isHDFC ? Number(currentMonthData?.monthlyBase) || 0 : 0;
-  const startingBal = (Number(bankData.startingBalance) || 0) + baseIncome;
-  const prevCarry = Number(bankData.prevCarry) || 0;
+  const { prevCarry } = bankData;
+  const startingBal = bankData.startingBalance + bankData.income;
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center sm:items-center p-0 sm:p-4">
@@ -84,11 +74,7 @@ export default function BankLedgerModal() {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
               <div
-                className={`flex h-10 w-10 items-center justify-center rounded-2xl text-lg font-black border ${
-                  isHDFC
-                    ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/30'
-                    : 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border-cyan-500/30'
-                }`}
+                className={`flex h-10 w-10 items-center justify-center rounded-2xl text-lg font-black border ${bankData.colors.badge}`}
               >
                 🏦
               </div>
@@ -98,17 +84,13 @@ export default function BankLedgerModal() {
                     {bankData.name}
                   </h2>
                   <span
-                    className={`rounded-full px-2 py-0.2 text-[10px] font-bold border ${
-                      isHDFC
-                        ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20'
-                        : 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border-cyan-500/20'
-                    }`}
+                    className={`rounded-full px-2 py-0.2 text-[10px] font-bold border ${bankData.colors.badge}`}
                   >
                     {bankName} Passbook
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {isHDFC ? 'Primary salary & investments account' : 'Daily UPI & stocks account'}
+                  {bankData.description}
                 </p>
               </div>
             </div>
@@ -125,7 +107,7 @@ export default function BankLedgerModal() {
           <div className="mt-3.5 grid grid-cols-4 divide-x divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/80 p-2 text-center">
             <div>
               <div className="text-[9px] sm:text-[10px] text-slate-500 dark:text-slate-400 font-medium">
-                {isHDFC ? 'Start + Salary' : 'Start Balance'}
+                {bankData.receivesIncome ? 'Start + Salary' : 'Start Balance'}
               </div>
               <div className="text-[11px] sm:text-xs font-bold text-slate-900 dark:text-white mt-0.5">
                 {formatCurrency(startingBal)}

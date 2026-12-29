@@ -11,6 +11,37 @@ const CONFIG_HEADERS = [
   'HDFC Balance', 'HDFC Carry', 'SBI Balance', 'SBI Carry'
 ];
 
+// Banks other than HDFC and SBI get their own "<KEY> Balance" / "<KEY> Carry" columns after
+// the fixed ones. Returns [{ key, field, col }] (col is 0-based) read from the header row.
+function extraBankColumns(headerRow) {
+  const columns = [];
+  headerRow.forEach((header, col) => {
+    const match = String(header).trim().match(/^(.+) (Balance|Carry)$/);
+    if (col < CONFIG_HEADERS.length || !match) return;
+    columns.push({ key: match[1], field: match[2] === 'Balance' ? 'balance' : 'prevCarry', col });
+  });
+  return columns;
+}
+
+// Add header cells for banks that have no columns yet, then write their values for one month
+function saveExtraBanks(sheet, rowIndex, banks) {
+  const extra = Object.keys(banks || {}).filter((key) => key !== 'HDFC' && key !== 'SBI');
+  if (extra.length === 0) return;
+  let width = Math.max(sheet.getLastColumn(), CONFIG_HEADERS.length);
+  const columns = extraBankColumns(sheet.getRange(1, 1, 1, width).getValues()[0]);
+  extra.forEach((key) => {
+    [['Balance', 'balance'], ['Carry', 'prevCarry']].forEach(([label, field]) => {
+      let column = columns.find((c) => c.key === key && c.field === field);
+      if (!column) {
+        column = { key, field, col: width };
+        width += 1;
+        sheet.getRange(1, column.col + 1, 1, 1).setValues([[key + ' ' + label]]).setFontWeight('bold').setBackground('#f1f5f9');
+      }
+      sheet.getRange(rowIndex, column.col + 1, 1, 1).setValues([[Number(banks[key][field]) || 0]]);
+    });
+  });
+}
+
 function getOrCreateSheet(ss, sheetName, headers) {
   let sheet = ss.getSheetByName(sheetName);
   if (!sheet) {
@@ -240,6 +271,7 @@ function handleWrite(data) {
 
     let peopleRowIndex = -1;
     let updated = false;
+    let savedRowIndex = -1;
     const duplicateRowIndices = [];
 
     for (let i = 1; i < rows.length; i++) {
@@ -254,12 +286,15 @@ function handleWrite(data) {
           sheet.getRange(i + 1, 1).setNumberFormat('@');
           sheet.getRange(i + 1, 1, 1, CONFIG_HEADERS.length).setValues([rowValues]);
           updated = true;
+          savedRowIndex = i + 1;
         } else {
           // Found duplicate row for the same month - mark for cleanup
           duplicateRowIndices.push(i + 1);
         }
       }
     }
+
+    if (updated) saveExtraBanks(sheet, savedRowIndex, c.banks);
 
     // Delete any duplicate month rows from bottom to top so indices remain stable
     for (let d = duplicateRowIndices.length - 1; d >= 0; d--) {
@@ -274,8 +309,10 @@ function handleWrite(data) {
       sheet.insertRowBefore(peopleRowIndex);
       sheet.getRange(peopleRowIndex, 1).setNumberFormat('@');
       sheet.getRange(peopleRowIndex, 1, 1, CONFIG_HEADERS.length).setValues([rowValues]);
+      saveExtraBanks(sheet, peopleRowIndex, c.banks);
     } else {
       sheet.appendRow(["'" + targetNormalized, ...rowValues.slice(1)]);
+      saveExtraBanks(sheet, sheet.getLastRow(), c.banks);
     }
     return jsonResponse({ success: true, message: 'Config added' });
   }
@@ -382,6 +419,7 @@ function readConfigs(ss) {
   const sheet = ss.getSheetByName(CONFIG_SHEET_NAME);
   if (!sheet) return { configs: {}, people: [] };
   const data = sheet.getDataRange().getValues();
+  const extraColumns = extraBankColumns(data[0]);
   const configs = {};
   let people = [];
 
@@ -440,6 +478,10 @@ function readConfigs(ss) {
         },
       },
     };
+    extraColumns.forEach(({ key, field, col }) => {
+      const banks = configs[monthKey].banks;
+      banks[key] = { balance: 0, prevCarry: 0, ...banks[key], [field]: Number(data[i][col]) || 0 };
+    });
   }
   return { configs, people };
 }

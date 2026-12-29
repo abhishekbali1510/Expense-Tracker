@@ -1,5 +1,5 @@
 import { Outlet } from 'react-router-dom';
-import { useApp } from '../../hooks';
+import { useSync } from '../../hooks';
 import Header from './Header.jsx';
 import AccessGate from './AccessGate.jsx';
 import BottomNav from './BottomNav.jsx';
@@ -14,7 +14,7 @@ import BankLedgerModal from '../modals/BankLedgerModal.jsx';
  * - Desktop (>= md): Full-width dashboard with top header navigation, clean padding, generous spacing.
  */
 export default function Layout() {
-  const { isLocked } = useApp();
+  const { isLocked } = useSync();
 
   return (
     <div className="h-[100dvh] md:h-screen w-full flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden select-none transition-colors duration-200">

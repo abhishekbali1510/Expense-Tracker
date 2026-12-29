@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom';
-import { useApp } from '../hooks';
+import { useData, useSync, useUI } from '../hooks';
 import { formatCurrency } from '../utils/helpers';
 
 /**
@@ -8,15 +8,9 @@ import { formatCurrency } from '../utils/helpers';
  * - Desktop (>= md): Full-width professional financial overview with 4-column portfolio grid.
  */
 export default function Dashboard() {
-  const {
-    banks,
-    sectionMetrics,
-    availableMonths,
-    isInitialLoading,
-    setIsMonthConfigModalOpen,
-    setActiveBankLedger,
-    openAddModal,
-  } = useApp();
+  const { banks, sectionMetrics, availableMonths } = useData();
+  const { isInitialLoading } = useSync();
+  const { setIsMonthConfigModalOpen, setActiveBankLedger, openAddModal } = useUI();
   const navigate = useNavigate();
 
   if (isInitialLoading) {
@@ -57,7 +51,7 @@ export default function Dashboard() {
   return (
     <div className="w-full max-w-7xl mx-auto h-full flex flex-col justify-between md:justify-center md:space-y-5 overflow-hidden py-1 md:py-0">
       {/* ─────────────────────────────────────────────────────────────
-          SECTION 1 — Bank Accounts (Strictly HDFC & SBI Only)
+          SECTION 1 — Bank Accounts
           ───────────────────────────────────────────────────────────── */}
       <section className="flex-none">
         <div className="flex items-center justify-between mb-1.5 md:mb-2.5 px-1">
@@ -76,91 +70,50 @@ export default function Dashboard() {
         </div>
 
         <div className="grid grid-cols-2 gap-2.5 md:gap-5">
-          {/* HDFC Bank Card */}
-          <div
-            role="button"
-            tabIndex={0}
-            onClick={() => setActiveBankLedger('HDFC')}
-            title="Click to view HDFC passbook & audit ledger"
-            className="rounded-2xl border border-blue-200 dark:border-blue-500/20 bg-gradient-to-br from-blue-50 via-white to-slate-50 dark:from-blue-950/40 dark:via-slate-900 dark:to-slate-950 p-3 md:p-5 shadow-sm md:shadow-xl flex flex-col justify-between cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 hover:shadow-md transition active:scale-[0.98]"
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-blue-500 dark:bg-blue-400 hidden md:inline-block" />
-                <span className="text-xs md:text-base font-bold text-slate-900 dark:text-white tracking-tight">
-                  {banks.HDFC.name}
+          {Object.values(banks).map((bank) => (
+            <div
+              key={bank.key}
+              role="button"
+              tabIndex={0}
+              onClick={() => setActiveBankLedger(bank.key)}
+              title={`Click to view ${bank.key} passbook & audit ledger`}
+              className={`rounded-2xl border bg-gradient-to-br via-white to-slate-50 dark:via-slate-900 dark:to-slate-950 p-3 md:p-5 shadow-sm md:shadow-xl flex flex-col justify-between cursor-pointer hover:shadow-md transition active:scale-[0.98] ${bank.colors.card}`}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <span className={`h-2 w-2 rounded-full hidden md:inline-block ${bank.colors.dot}`} />
+                  <span className="text-xs md:text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                    {bank.name}
+                  </span>
+                </div>
+                <span className={`text-[10px] font-semibold opacity-70 hover:opacity-100 ${bank.colors.text}`}>
+                  Audit ↗
                 </span>
               </div>
-              <span className="text-[10px] text-blue-600 dark:text-blue-400 font-semibold opacity-70 hover:opacity-100">
-                Audit ↗
-              </span>
-            </div>
-
-            <div className="my-2 md:my-3">
-              <div className="text-[10px] md:text-xs text-slate-500 dark:text-slate-400 font-medium">
-                Available Balance
+  
+              <div className="my-2 md:my-3">
+                <div className="text-[10px] md:text-xs text-slate-500 dark:text-slate-400 font-medium">
+                  Available Balance
+                </div>
+                <div className="text-lg sm:text-xl md:text-3xl font-black text-slate-900 dark:text-white tracking-tight">
+                  {formatCurrency(bank.balance)}
+                </div>
               </div>
-              <div className="text-lg sm:text-xl md:text-3xl font-black text-slate-900 dark:text-white tracking-tight">
-                {formatCurrency(banks.HDFC.balance)}
-              </div>
-            </div>
-
-            <div className="border-t border-slate-200 dark:border-slate-800/80 pt-1.5 md:pt-2.5 flex items-center justify-between text-[10px] md:text-xs">
-              <span className="text-slate-500 dark:text-slate-400">Prev Carry Forward:</span>
-              <span
-                className={`font-bold ${
-                  (banks.HDFC.prevCarry || 0) < 0
-                    ? 'text-rose-600 dark:text-rose-400'
-                    : 'text-emerald-600 dark:text-emerald-400'
-                }`}
-              >
-                {formatCurrency(banks.HDFC.prevCarry)}
-              </span>
-            </div>
-          </div>
-
-          {/* SBI Bank Card */}
-          <div
-            role="button"
-            tabIndex={0}
-            onClick={() => setActiveBankLedger('SBI')}
-            title="Click to view SBI passbook & audit ledger"
-            className="rounded-2xl border border-cyan-200 dark:border-cyan-500/20 bg-gradient-to-br from-cyan-50 via-white to-slate-50 dark:from-cyan-950/40 dark:via-slate-900 dark:to-slate-950 p-3 md:p-5 shadow-sm md:shadow-xl flex flex-col justify-between cursor-pointer hover:border-cyan-400 dark:hover:border-cyan-500 hover:shadow-md transition active:scale-[0.98]"
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-cyan-500 dark:bg-cyan-400 hidden md:inline-block" />
-                <span className="text-xs md:text-base font-bold text-slate-900 dark:text-white tracking-tight">
-                  {banks.SBI.name}
+  
+              <div className="border-t border-slate-200 dark:border-slate-800/80 pt-1.5 md:pt-2.5 flex items-center justify-between text-[10px] md:text-xs">
+                <span className="text-slate-500 dark:text-slate-400">Prev Carry Forward:</span>
+                <span
+                  className={`font-bold ${
+                    bank.prevCarry < 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {formatCurrency(bank.prevCarry)}
                 </span>
               </div>
-              <span className="text-[10px] text-cyan-600 dark:text-cyan-400 font-semibold opacity-70 hover:opacity-100">
-                Audit ↗
-              </span>
             </div>
-
-            <div className="my-2 md:my-3">
-              <div className="text-[10px] md:text-xs text-slate-500 dark:text-slate-400 font-medium">
-                Available Balance
-              </div>
-              <div className="text-lg sm:text-xl md:text-3xl font-black text-slate-900 dark:text-white tracking-tight">
-                {formatCurrency(banks.SBI.balance)}
-              </div>
-            </div>
-
-            <div className="border-t border-slate-200 dark:border-slate-800/80 pt-1.5 md:pt-2.5 flex items-center justify-between text-[10px] md:text-xs">
-              <span className="text-slate-500 dark:text-slate-400">Prev Carry Forward:</span>
-              <span
-                className={`font-bold ${
-                  (banks.SBI.prevCarry || 0) < 0
-                    ? 'text-rose-600 dark:text-rose-400'
-                    : 'text-emerald-600 dark:text-emerald-400'
-                }`}
-              >
-                {formatCurrency(banks.SBI.prevCarry || 0)}
-              </span>
-            </div>
-          </div>
+          ))}
         </div>
       </section>
 

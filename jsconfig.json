@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "types": ["vite/client"],
+    "checkJs": true,
+    "noEmit": true
+  },
+  "include": ["src/types.js", "src/config", "src/domain", "src/sync", "src/services", "src/utils"],
+  "exclude": ["**/*.test.js"]
+}

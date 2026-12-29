@@ -1,17 +1,10 @@
-import { useApp } from '../../hooks';
+import { useData, useUI } from '../../hooks';
+import { usesSavings } from '../../domain/budget';
 import { formatCurrency, formatDisplayDate } from '../../utils/helpers';
 
 export default function PersonLedgerModal() {
-  const {
-    activePersonLedger,
-    setActivePersonLedger,
-    peopleMetrics,
-    p2pScope,
-    setP2pScope,
-    activeMonth,
-    openAddModal,
-    openEditModal,
-  } = useApp();
+  const { peopleMetrics, p2pScope, setP2pScope, activeMonth } = useData();
+  const { activePersonLedger, setActivePersonLedger, openAddModal, openEditModal } = useUI();
 
   if (!activePersonLedger) return null;
 
@@ -179,9 +172,7 @@ export default function PersonLedgerModal() {
                             ? 'None (Cash)'
                             : tx.bankAccount}
                         </span>
-                        {tx.budgetImpact !== 'none' &&
-                          String(tx.bankAccount || '').toUpperCase() === 'HDFC' &&
-                          tx.description !== 'Previous / Opening Balance' && (
+                        {usesSavings(tx) && (
                             <>
                               <span>•</span>
                               <span className="rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 px-1 py-0.2 text-[9px] font-semibold">

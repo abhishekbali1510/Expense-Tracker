@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
-import { useApp } from '../../hooks';
+import { useData, useSync, useTheme, useUI } from '../../hooks';
+import { BANKS } from '../../config/banks';
+import { DEFAULT_PERCENTAGES, NO_CARRIES } from '../../config/defaults';
 import {
   formatCurrency,
   suggestNextMonthKey,
@@ -7,10 +9,60 @@ import {
 } from '../../utils/helpers';
 import { isBackendConfigured } from '../../services/gasApi';
 
+/** Starting balance and carry inputs of every bank */
+function BankFields({ balances, carries, isCarryAutomatic, onChange }) {
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      {BANKS.flatMap((bank) => [
+        {
+          id: `${bank.key}-balance`,
+          label: `${bank.key} Balance`,
+          labelClass: bank.colors.text,
+          value: balances[bank.key]?.balance ?? '',
+          onChange: (v) => onChange(bank.key, 'balance', v),
+        },
+        {
+          id: `${bank.key}-carry`,
+          label: `${bank.key} Carry`,
+          labelClass: 'text-rose-600 dark:text-rose-400',
+          value: carries[bank.key] ?? 0,
+          readOnly: isCarryAutomatic,
+          onChange: (v) => onChange(bank.key, 'prevCarry', v),
+        },
+      ]).map((field) => (
+        <div key={field.id} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-2">
+          <span className={`text-[10px] font-bold ${field.labelClass}`}>{field.label}</span>
+          <input
+            type="number"
+            placeholder="0"
+            value={field.value}
+            readOnly={field.readOnly}
+            onChange={(e) => field.onChange(e.target.value)}
+            className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-sky-500"
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Typed values → numbers, in the shape stored in the month config */
+const toBankConfigs = (balances, carries) =>
+  Object.fromEntries(
+    BANKS.map((b) => [
+      b.key,
+      { balance: Number(balances[b.key]?.balance) || 0, prevCarry: Number(carries[b.key]) || 0 },
+    ])
+  );
+
+const typedCarries = (banks) =>
+  Object.fromEntries(BANKS.map((b) => [b.key, banks[b.key]?.prevCarry ?? 0]));
+
+const setBankField = (setBanks) => (key, field, value) =>
+  setBanks((prev) => ({ ...prev, [key]: { ...prev[key], [field]: value } }));
+
 export default function MonthConfigModal() {
   const {
-    isMonthConfigModalOpen,
-    setIsMonthConfigModalOpen,
     activeMonth,
     availableMonths,
     currentMonthData,
@@ -18,72 +70,37 @@ export default function MonthConfigModal() {
     addMonth,
     getCarryForward,
     isLedgerComplete,
-    theme,
-    setTheme,
-    isLocked,
-    lockDevice,
-  } = useApp();
+  } = useData();
+  const { isLocked, lockDevice } = useSync();
+  const { theme, setTheme } = useTheme();
+  const { isMonthConfigModalOpen, setIsMonthConfigModalOpen } = useUI();
 
   const hasMonths = availableMonths.length > 0 && Boolean(activeMonth);
   const [activeTab, setActiveTab] = useState(hasMonths ? 'edit' : 'add');
 
   // Edit Tab State
   const [editBase, setEditBase] = useState(0);
-  const [percentages, setPercentages] = useState({
-    essentials: 50,
-    savings: 30,
-    wants: 10,
-    invest: 10,
-  });
-  const [prevCarries, setPrevCarries] = useState({
-    essentials: 0,
-    savings: 0,
-    wants: 0,
-    invest: 0,
-  });
-  const [editBanks, setEditBanks] = useState({
-    hdfcBalance: 0,
-    hdfcCarry: 0,
-    sbiBalance: 0,
-    sbiCarry: 0,
-  });
+  const [percentages, setPercentages] = useState(DEFAULT_PERCENTAGES);
+  const [prevCarries, setPrevCarries] = useState(NO_CARRIES);
+  const [editBanks, setEditBanks] = useState({});
 
   // Add Month State
   const [newMonthName, setNewMonthName] = useState(() => suggestNextMonthKey(availableMonths));
   const [newMonthBase, setNewMonthBase] = useState('');
-  const [newPercentages, setNewPercentages] = useState({
-    essentials: 50,
-    savings: 30,
-    wants: 10,
-    invest: 10,
-  });
-  const [newPrevCarries, setNewPrevCarries] = useState({
-    essentials: 0,
-    savings: 0,
-    wants: 0,
-    invest: 0,
-  });
-  const [newBanks, setNewBanks] = useState({
-    hdfcBalance: '',
-    hdfcCarry: '0',
-    sbiBalance: '',
-    sbiCarry: '0',
-  });
+  const [newPercentages, setNewPercentages] = useState(DEFAULT_PERCENTAGES);
+  const [newPrevCarries, setNewPrevCarries] = useState(NO_CARRIES);
+  const [newBanks, setNewBanks] = useState({});
 
   // Carry-forwards are automatic for every month that has an earlier month. Only the first
   // month's are typed in.
   const editCarryFrom = currentMonthData.carryFrom || '';
   const editCarries = editCarryFrom ? currentMonthData.prevCarries : prevCarries;
-  const editBankCarries = editCarryFrom
-    ? { HDFC: currentMonthData.banks.HDFC.prevCarry, SBI: currentMonthData.banks.SBI.prevCarry }
-    : { HDFC: editBanks.hdfcCarry, SBI: editBanks.sbiCarry };
+  const editBankCarries = typedCarries(editCarryFrom ? currentMonthData.banks : editBanks);
 
   const newAutoCarry = getCarryForward(newMonthName.trim());
   const newCarryFrom = newAutoCarry?.fromMonth || '';
   const newCarries = newAutoCarry ? newAutoCarry.prevCarries : newPrevCarries;
-  const newBankCarries = newAutoCarry
-    ? newAutoCarry.banks
-    : { HDFC: newBanks.hdfcCarry, SBI: newBanks.sbiCarry };
+  const newBankCarries = newAutoCarry ? newAutoCarry.banks : typedCarries(newBanks);
 
   // Suggest the next month name each time the modal opens
   useEffect(() => {
@@ -110,18 +127,9 @@ export default function MonthConfigModal() {
       } else if (currentMonthData) {
         setActiveTab('edit');
         setEditBase(currentMonthData.monthlyBase || 0);
-        setPercentages(
-          currentMonthData.percentages || { essentials: 50, savings: 30, wants: 10, invest: 10 }
-        );
-        setPrevCarries(
-          currentMonthData.prevCarries || { essentials: 0, savings: 0, wants: 0, invest: 0 }
-        );
-        setEditBanks({
-          hdfcBalance: currentMonthData.banks?.HDFC?.balance ?? 0,
-          hdfcCarry: currentMonthData.banks?.HDFC?.prevCarry ?? 0,
-          sbiBalance: currentMonthData.banks?.SBI?.balance ?? 0,
-          sbiCarry: currentMonthData.banks?.SBI?.prevCarry ?? 0,
-        });
+        setPercentages(currentMonthData.percentages || DEFAULT_PERCENTAGES);
+        setPrevCarries(currentMonthData.prevCarries || NO_CARRIES);
+        setEditBanks(currentMonthData.banks || {});
       }
     }
     // Initialise only when the modal opens or the active month changes — NOT on every
@@ -216,20 +224,7 @@ export default function MonthConfigModal() {
       monthlyBase: Number(editBase) || 0,
       percentages,
       prevCarries: editCarries,
-      banks: {
-        HDFC: {
-          name: 'HDFC Bank',
-          subtitle: 'Primary & Invest',
-          balance: Number(editBanks.hdfcBalance) || 0,
-          prevCarry: Number(editBankCarries.HDFC) || 0,
-        },
-        SBI: {
-          name: 'SBI Bank',
-          subtitle: 'Daily UPI & Stocks',
-          balance: Number(editBanks.sbiBalance) || 0,
-          prevCarry: Number(editBankCarries.SBI) || 0,
-        },
-      },
+      banks: toBankConfigs(editBanks, editBankCarries),
     });
     setIsMonthConfigModalOpen(false);
   };
@@ -243,21 +238,9 @@ export default function MonthConfigModal() {
       monthlyBase: Number(newMonthBase) || 0,
       percentages: newPercentages,
       prevCarries: newCarries,
-      banks: {
-        HDFC: {
-          name: 'HDFC Bank',
-          subtitle: 'Primary & Invest',
-          balance: Number(newBanks.hdfcBalance) || 0,
-          prevCarry: Number(newBankCarries.HDFC) || 0,
-        },
-        SBI: {
-          name: 'SBI Bank',
-          subtitle: 'Daily UPI & Stocks',
-          balance: Number(newBanks.sbiBalance) || 0,
-          prevCarry: Number(newBankCarries.SBI) || 0,
-        },
-      },
+      banks: toBankConfigs(newBanks, newBankCarries),
     });
+    setIsMonthConfigModalOpen(false);
   };
 
   return (
@@ -394,54 +377,12 @@ export default function MonthConfigModal() {
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
                   Bank Balances & Carry (₹)
                 </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-2">
-                    <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">HDFC Balance</span>
-                    <input
-                      type="number"
-                      value={editBanks.hdfcBalance}
-                      onChange={(e) =>
-                        setEditBanks((p) => ({ ...p, hdfcBalance: Number(e.target.value) }))
-                      }
-                      className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-sky-500"
-                    />
-                  </div>
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-2">
-                    <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">HDFC Carry</span>
-                    <input
-                      type="number"
-                      value={editBankCarries.HDFC}
-                      readOnly={Boolean(editCarryFrom)}
-                      onChange={(e) =>
-                        setEditBanks((p) => ({ ...p, hdfcCarry: Number(e.target.value) }))
-                      }
-                      className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-sky-500"
-                    />
-                  </div>
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-2">
-                    <span className="text-[10px] font-bold text-cyan-600 dark:text-cyan-400">SBI Balance</span>
-                    <input
-                      type="number"
-                      value={editBanks.sbiBalance}
-                      onChange={(e) =>
-                        setEditBanks((p) => ({ ...p, sbiBalance: Number(e.target.value) }))
-                      }
-                      className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-sky-500"
-                    />
-                  </div>
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-2">
-                    <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">SBI Carry</span>
-                    <input
-                      type="number"
-                      value={editBankCarries.SBI}
-                      readOnly={Boolean(editCarryFrom)}
-                      onChange={(e) =>
-                        setEditBanks((p) => ({ ...p, sbiCarry: Number(e.target.value) }))
-                      }
-                      className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-sky-500"
-                    />
-                  </div>
-                </div>
+                <BankFields
+                  balances={editBanks}
+                  carries={editBankCarries}
+                  isCarryAutomatic={Boolean(editCarryFrom)}
+                  onChange={setBankField(setEditBanks)}
+                />
               </div>
 
               {/* Category Percentages */}
@@ -582,50 +523,12 @@ export default function MonthConfigModal() {
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
                   Starting Bank Balances & Carry (₹)
                 </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-2">
-                    <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">HDFC Balance</span>
-                    <input
-                      type="number"
-                      placeholder="0"
-                      value={newBanks.hdfcBalance}
-                      onChange={(e) => setNewBanks((p) => ({ ...p, hdfcBalance: e.target.value }))}
-                      className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-sky-500"
-                    />
-                  </div>
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-2">
-                    <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">HDFC Carry</span>
-                    <input
-                      type="number"
-                      placeholder="0"
-                      value={newBankCarries.HDFC}
-                      readOnly={Boolean(newCarryFrom)}
-                      onChange={(e) => setNewBanks((p) => ({ ...p, hdfcCarry: e.target.value }))}
-                      className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-sky-500"
-                    />
-                  </div>
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-2">
-                    <span className="text-[10px] font-bold text-cyan-600 dark:text-cyan-400">SBI Balance</span>
-                    <input
-                      type="number"
-                      placeholder="0"
-                      value={newBanks.sbiBalance}
-                      onChange={(e) => setNewBanks((p) => ({ ...p, sbiBalance: e.target.value }))}
-                      className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-sky-500"
-                    />
-                  </div>
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-2">
-                    <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">SBI Carry</span>
-                    <input
-                      type="number"
-                      placeholder="0"
-                      value={newBankCarries.SBI}
-                      readOnly={Boolean(newCarryFrom)}
-                      onChange={(e) => setNewBanks((p) => ({ ...p, sbiCarry: e.target.value }))}
-                      className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-sky-500"
-                    />
-                  </div>
-                </div>
+                <BankFields
+                  balances={newBanks}
+                  carries={newBankCarries}
+                  isCarryAutomatic={Boolean(newCarryFrom)}
+                  onChange={setBankField(setNewBanks)}
+                />
               </div>
 
               {/* Percentages */}

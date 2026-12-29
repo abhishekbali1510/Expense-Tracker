@@ -7,16 +7,18 @@
  *   and is retried with backoff (and on `online` / focus), never dropped.
  * - The server endpoints are idempotent (upsert by Row ID, delete-if-present), so
  *   retrying after a lost response cannot create duplicates.
- * - refreshFromSheet overlays pending ops on top of fetched data (overlayPendingRows),
+ * - A refresh (useSheetSync.js) overlays pending ops on top of fetched data (overlayPendingRows),
  *   so a background refresh can no longer wipe a change that is still waiting to sync.
  *
  * Op shapes:
  *   { type: 'upsertExpense', sheetName, tx }       – full local transaction record
  *   { type: 'deleteExpense', sheetName, rowId }
  *   { type: 'saveConfig',    config }
- *   { type: 'savePeople',    people }
+ *   { type: 'savePeople',    people, changes }     – full list plus what changed
  */
 import { LS_KEYS } from '../config/constants';
+import { samePerson } from '../domain/people';
+import { sameSheet } from '../domain/transactions';
 import { readJSON, isPlainObject } from '../utils/storage';
 import {
   upsertExpenseToSheet,
@@ -83,20 +85,10 @@ export function getSnapshot() {
   return snapshot;
 }
 
-export function getPendingOps() {
-  return queue;
-}
-
 /** Timestamp of the last local write or successful server write (for stale-GET detection). */
 export function getLastWriteAt() {
   return lastWriteAt;
 }
-
-/** Same P2P person: case and surrounding spaces are ignored. */
-export const samePerson = (a, b) =>
-  String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
-
-const sameSheet = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
 
 function makeId() {
   return `op_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -268,13 +260,17 @@ export function overlayPendingRows(rows) {
   return result;
 }
 
-/** Latest pending config per month name (lower-cased key). */
-export function getPendingConfigs() {
-  const map = {};
+/**
+ * The server's month configs with edits that are still waiting to sync applied on top.
+ *
+ * @param {Record<string, any>} serverConfigs
+ */
+export function overlayPendingConfigs(serverConfigs) {
+  const result = { ...serverConfigs };
   queue.forEach((o) => {
-    if (o.type === 'saveConfig') map[String(o.config.name).toLowerCase()] = o.config;
+    if (o.type === 'saveConfig') result[o.config.name] = o.config;
   });
-  return map;
+  return result;
 }
 
 /** The server's people list with adds/removes that are still waiting to sync applied on top. */
@@ -291,4 +287,4 @@ export function overlayPendingPeople(serverPeople) {
     }, serverPeople);
 }
 
-export { sameSheet };
+

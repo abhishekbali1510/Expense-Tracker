@@ -10,6 +10,8 @@
  * `{ success: false, authRequired: true }`.
  */
 import { LS_KEYS } from '../config/constants';
+import { DEFAULT_BANK, DEFAULT_SECTION } from '../config/defaults';
+import { OPENING_IMPACT } from '../domain/transactions';
 
 const GAS_URL = import.meta.env.VITE_GAS_WEBAPP_URL || '';
 
@@ -57,13 +59,17 @@ export function formatRowForSheet(item) {
   return {
     rowId: item.id || `row_${Date.now()}`,
     date: item.date || '',
-    section: item.section || 'Essentials',
+    section: item.section || DEFAULT_SECTION,
     description: item.description || '',
-    bankAccount: item.bankAccount || 'SBI',
+    bankAccount: item.bankAccount || DEFAULT_BANK,
     amount: Number(item.amount) || 0,
     flow: item.flow || 'out', // 'in' or 'out' for P2P
     person: item.person || '',
-    budgetImpact: item.budgetImpact || '',
+    // Opening balances are marked in this column (see normalizeTransaction)
+    budgetImpact:
+      item.kind === 'opening' && item.budgetImpact !== 'savings'
+        ? OPENING_IMPACT
+        : item.budgetImpact || '',
   };
 }
 
@@ -74,7 +80,7 @@ export function formatRowForSheet(item) {
  * @param {string} action
  * @param {object} payload - Action-specific payload
  * @param {string} [tokenOverride] - Key to use instead of the stored one
- * @returns {Promise<{success: boolean, authRequired?: boolean, offline?: boolean, error?: string}>}
+ * @returns {Promise<{success: boolean, authRequired?: boolean, offline?: boolean, network?: boolean, message?: string, error?: string}>}
  */
 export async function postToGAS(action, payload = {}, tokenOverride) {
   if (!isBackendConfigured) {

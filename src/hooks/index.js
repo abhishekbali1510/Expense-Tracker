@@ -1,1 +1,1 @@
-export { useApp } from '../context/AppContext';
+export { useData, useSync, useUI, useTheme } from '../context/contexts';

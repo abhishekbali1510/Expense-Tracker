@@ -1,11 +1,15 @@
 import { useParams, useNavigate } from 'react-router-dom';
-import { useApp } from '../hooks';
+import { useData, useUI } from '../hooks';
+import { getBank, BANKS } from '../config/banks';
 import { formatCurrency, formatDisplayDate } from '../utils/helpers';
+
+const bankBadge = (key) => (getBank(key) || BANKS[0]).colors.badge;
 
 export default function SectionDetail() {
   const { sectionKey } = useParams();
   const navigate = useNavigate();
-  const { sectionMetrics, openAddModal, openEditModal } = useApp();
+  const { sectionMetrics } = useData();
+  const { openAddModal, openEditModal } = useUI();
 
   const currentKey = (sectionKey || 'essentials').trim().toLowerCase();
   const section = sectionMetrics[currentKey] || sectionMetrics.essentials;
@@ -176,11 +180,7 @@ export default function SectionDetail() {
                       <span>{formatDisplayDate(tx.date)}</span>
                       <span>•</span>
                       <span
-                        className={`rounded px-1.5 py-0.2 font-semibold ${
-                          tx.bankAccount === 'HDFC'
-                            ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
-                            : 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20'
-                        }`}
+                        className={`rounded px-1.5 py-0.2 font-semibold border ${bankBadge(tx.bankAccount)}`}
                       >
                         {tx.bankAccount}
                       </span>
@@ -265,11 +265,7 @@ export default function SectionDetail() {
                     </td>
                     <td className="whitespace-nowrap px-5 py-3 text-xs">
                       <span
-                        className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold ${
-                          tx.bankAccount === 'HDFC'
-                            ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
-                            : 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20'
-                        }`}
+                        className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold border ${bankBadge(tx.bankAccount)}`}
                       >
                         {tx.bankAccount}
                       </span>

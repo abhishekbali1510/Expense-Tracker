@@ -1,5 +1,7 @@
 import { useState } from 'react';
-import { useApp } from '../hooks';
+import { useData, useUI } from '../hooks';
+import { BANKS, NO_BANK } from '../config/banks';
+import { OPENING_BALANCE_LABEL } from '../domain/transactions';
 import { formatCurrency, formatDisplayDate, findMonthForDate, toInputDate } from '../utils/helpers';
 
 /**
@@ -17,10 +19,9 @@ export default function P2PDashboard() {
     availableMonths,
     addPerson,
     deletePerson,
-    setActivePersonLedger,
-    openAddModal,
     saveExpense,
-  } = useApp();
+  } = useData();
+  const { setActivePersonLedger, openAddModal } = useUI();
   const [newPersonName, setNewPersonName] = useState('');
   const [isAddingPerson, setIsAddingPerson] = useState(false);
 
@@ -28,7 +29,7 @@ export default function P2PDashboard() {
   const [hasPrevBalance, setHasPrevBalance] = useState(false);
   const [prevAmount, setPrevAmount] = useState('');
   const [prevFlow, setPrevFlow] = useState('out'); // 'out' = They Owe Me, 'in' = I Owe Them
-  const [prevBank, setPrevBank] = useState('None'); // 'None' (historical, doesn't touch bank) | 'SBI' | 'HDFC'
+  const [prevBank, setPrevBank] = useState(NO_BANK); // NO_BANK = historical, doesn't touch a bank
 
   // The opening balance is dated today, so it belongs to today's month (not the selected one)
   const openingMonth = findMonthForDate(toInputDate(new Date()), availableMonths);
@@ -46,7 +47,8 @@ export default function P2PDashboard() {
       saveExpense({
         section: 'p2p',
         person: name,
-        description: 'Previous / Opening Balance',
+        kind: 'opening',
+        description: OPENING_BALANCE_LABEL,
         amount: Math.abs(Number(prevAmount)),
         flow: prevFlow,
         bankAccount: prevBank,
@@ -60,7 +62,7 @@ export default function P2PDashboard() {
     setHasPrevBalance(false);
     setPrevAmount('');
     setPrevFlow('out');
-    setPrevBank('None');
+    setPrevBank(NO_BANK);
     setIsAddingPerson(false);
   };
 
@@ -227,9 +229,10 @@ export default function P2PDashboard() {
                   onChange={(e) => setPrevBank(e.target.value)}
                   className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1 text-xs font-semibold text-slate-900 dark:text-white outline-none focus:border-sky-500"
                 >
-                  <option value="None">None (Historical - don't touch bank)</option>
-                  <option value="SBI">SBI Bank</option>
-                  <option value="HDFC">HDFC Bank</option>
+                  <option value={NO_BANK}>None (Historical - don't touch bank)</option>
+                  {BANKS.map((b) => (
+                    <option key={b.key} value={b.key}>{b.name}</option>
+                  ))}
                 </select>
               </div>
             </div>

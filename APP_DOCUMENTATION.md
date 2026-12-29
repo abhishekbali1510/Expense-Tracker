@@ -32,7 +32,7 @@
 
 ## 2. Financial Math & Calculation Engine
 
-All calculations are encapsulated in [`src/context/AppContext.jsx`](file:///c:/Users/LENOVO/Desktop/Abhishek/Projects/Expense%20Tracker/src/context/AppContext.jsx) using React `useMemo` hooks.
+All calculations are pure functions in `src/domain/` (`budget.js`, `people.js`), called from `useMemo` hooks in `src/context/DataProvider.jsx`.
 
 ### A. Envelope Allocation & Remaining Balances
 For any given month:
@@ -50,7 +50,7 @@ $$\text{Envelope Remaining} = \text{Allocated} + \text{PrevCarry} - \text{Spent}
     1. **SBI P2P transactions NEVER touch Savings**: SBI is strictly for daily UPI.
     2. **`budgetImpact === 'none'`**: If explicitly opted out, it touches only the bank cashflow, not Savings.
     3. **`None (Cash)` Bank**: Off-the-books transactions touch neither bank nor budget envelopes.
-    4. **Opening Balances**: Transactions with `description === 'Previous / Opening Balance'` establish counterparty debt without affecting monthly envelope spending.
+    4. **Opening Balances**: Transactions with `kind === 'opening'` establish counterparty debt without affecting monthly envelope spending.
 
 * **Used %** (dashboard bar) is `Spent / (Allocated + PrevCarry)`, limited to 0–100%. If nothing is available and Remaining is negative, it shows 100%.
 * **PrevCarry is calculated, not stored** (envelopes and banks): it is the closing figure of the previous configured month. See rule 9 in section 5.
@@ -79,7 +79,8 @@ Expense Tracker/
 ├── vite.config.js            # Vite 6 + Tailwind 4 + PWA Workbox config
 ├── package.json              # Dependencies: React 19, react-router-dom, vite-plugin-pwa
 ├── gas/
-│   └── Code.gs               # Serverless Google Apps Script backend source
+│   ├── Code.gs               # Serverless Google Apps Script backend source
+│   └── Code.test.js          # Runs Code.gs against an in-memory spreadsheet
 ├── public/
 │   ├── _redirects            # SPA routing rewrite for Netlify
 │   ├── favicon.svg           # Scalable SVG logo
@@ -92,14 +93,27 @@ Expense Tracker/
     ├── main.jsx              # React 19 entry point
     ├── App.jsx               # BrowserRouter & Route declarations
     ├── index.css             # Tailwind v4 import, custom scrollbar utilities
+    ├── types.js              # JSDoc types: Transaction, MonthConfig, Bank (checked via jsconfig.json)
     ├── config/
-    │   └── constants.js      # Bucket definitions, bank accounts, default percentages
+    │   ├── banks.js          # The list of bank accounts (the only place banks are defined)
+    │   ├── defaults.js       # Default section, bank, budget split; createMonthConfig()
+    │   ├── budgetConfig.js   # The four budgets: labels, icons, colours
+    │   └── constants.js      # Section picker options, localStorage keys
+    ├── domain/               # Pure calculations, no React or storage (unit tested)
+    │   ├── budget.js         # Budgets, bank balances, month closing, automatic carry-forward
+    │   ├── people.js         # P2P totals per person, name matching
+    │   └── transactions.js   # Row normalising, opening-balance marker
     ├── context/
-    │   └── AppContext.jsx    # Global financial state, sync coordinator, calculation engine
+    │   ├── AppProvider.jsx   # Combines the three providers below
+    │   ├── DataProvider.jsx  # Months, entries, people, calculated figures and all actions
+    │   ├── UIProvider.jsx    # Which modal is open
+    │   ├── ThemeProvider.jsx # Light / dark
+    │   └── contexts.js       # Contexts and their hooks (re-exported from src/hooks)
     ├── services/
     │   └── gasApi.js         # REST client for the Apps Script Web App; attaches the access key
     ├── sync/
-    │   └── outbox.js         # Persistent queue of unsynced writes (retry, coalescing, overlay)
+    │   ├── outbox.js         # Persistent queue of unsynced writes (retry, coalescing, overlay)
+    │   └── useSheetSync.js   # When to refresh, stale-result guard, access key, sync status
     ├── utils/
     │   ├── helpers.js        # Currency formatters (₹ INR), date helpers, validators
     │   └── storage.js        # readJSON(): safe localStorage reads with a fallback
@@ -119,6 +133,15 @@ Expense Tracker/
         ├── SectionDetail.jsx # View 2: Detailed category envelope view with transaction list
         └── P2PDashboard.jsx  # View 3: Counterparty matrix, overall debt balances, settle-up
 ```
+
+### State
+Components read state through four hooks from `src/hooks`, so each re-renders only when its part changes: `useData()`, `useSync()`, `useUI()` and `useTheme()`. Actions such as `saveExpense(data, editing)` don't touch the UI; the form that calls them closes itself.
+
+### Adding a bank
+1. Append an entry to `BANKS` in `src/config/banks.js`. The dashboard, forms, transfers, passbook, settings and calculations all follow that list.
+2. The deployed `Code.gs` must support extra banks (`extraBankColumns`). It then adds `<KEY> Balance` and `<KEY> Carry` columns to `Config` the next time a month's settings are saved.
+
+`receivesIncome` marks the bank that gets the monthly income. `p2pUsesSavings` marks banks whose P2P entries count against Savings.
 
 ---
 
@@ -143,6 +166,8 @@ The backend runs on Google Apps Script deployed as a Web App with access set to:
    |---|---|---|---|---|---|---|---|---|
    | **Row ID** | **Date** | **Section** | **Description** | **Bank Account** | **Amount** | **Flow** | **Person** | **Budget Impact** |
    | `tx_...` | `10-Nov` | `p2p` | `balance` | `SBI` | `30000` | `in` | `Person A` | `none` |
+
+   Opening balances have `opening` in **Budget Impact**; the app reads that as `kind: 'opening'`. Older rows without it are recognised by the description `Previous / Opening Balance` (`normalizeTransaction()` in `src/domain/transactions.js`).
 
 2. **`Config` Tab**:
    One row per month (`Month`, `Monthly Base`, the four percentages, the four envelope carries, HDFC/SBI balance and carry), plus a special row `__PEOPLE__` whose second column stores the comma-separated counterparty list (e.g. `Person A, Person B`).
@@ -180,7 +205,7 @@ The app is **local-first**: every change is applied to React state (persisted in
 * An `UNAUTHORIZED` response pauses the queue (`authBlocked`) until a valid key is entered.
 * Because the server endpoints are idempotent, resending after a lost response cannot create duplicate rows.
 
-### Reads (refreshFromSheet)
+### Reads (`useSheetSync.js`)
 * Runs when the app opens, on focus/visibility, every 2 minutes while visible (`REFRESH_INTERVAL_MS`), and once the outbox drains. Events that coincide share one request. Switching months sends nothing, since every month is already loaded.
 * Each refresh is one `getSnapshot` request (`fetchSnapshot()`), and replaces the whole local ledger, because carry-forwards need every month's entries. It sends the `rev` it last applied; on `unchanged` no state is touched and nothing re-renders. After a local write the `rev` is not sent, so the next refresh is a full one.
 * **Fallback:** if the deployed script predates `getSnapshot`, `fetchSnapshot()` reads `getConfigs`, then each configured month with `getExpenses`, plus `getAllP2P`. If any month fails, the whole read counts as failed and local rows are kept.
@@ -236,7 +261,7 @@ The service worker precaches only the app shell. **Apps Script responses are int
    * The sheet still stores `dd-MMM`; the tab name gives the year. For older rows sitting in a neighbouring tab, the year closest to the tab's month is used (`31-Dec` in `Jan-2027` = 2026).
 9. **Carry-Forward Is Automatic**:
    * Every month opens with the closing figures of the month before it. Adding, editing, moving or deleting an entry, or changing a month's settings, updates all later months at once. There is no button or setting for it.
-   * `withAutoCarries()` in `AppContext.jsx` calculates this from the oldest month forward. Nothing is written to the sheet. "The month before" is the nearest earlier configured month, so a gap is skipped.
+   * `withAutoCarries()` in `src/domain/budget.js` calculates this from the oldest month forward. Nothing is written to the sheet. "The month before" is the nearest earlier configured month, so a gap is skipped.
    * The **first month** has nothing before it, so its carries are typed in Settings. In all other months the carry fields are read-only.
    * A bank's starting balance is added **on top of** the carry, so it should be 0 in later months unless extra money really came in.
 10. **PWA Scrollbar Fix**:
@@ -275,7 +300,9 @@ On first launch the app shows **Enter Access Key**; enter the `API_TOKEN` value 
 
 ### Production Build & Deploy
 ```bash
-# Test production build
+# Test, then check the production build
+npm test          # unit tests (Vitest)
+npm run lint
 npm run build
 
 # Push to GitHub (triggers automatic Vercel deployment)

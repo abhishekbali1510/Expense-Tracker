@@ -51,11 +51,6 @@ export default defineConfig({
       },
     }),
   ],
-  resolve: {
-    alias: {
-      '@': '/src',
-    },
-  },
   server: {
     port: 5173,
     host: true, // expose on LAN for mobile testing

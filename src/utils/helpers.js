@@ -57,19 +57,6 @@ export function formatDisplayDate(date) {
 }
 
 /**
- * Format date into sheet-tab name format e.g. "Nov-2026".
- *
- * @param {Date|string} date
- * @returns {string}
- */
-export function toSheetName(date = new Date()) {
-  const d = typeof date === 'string' ? new Date(date) : date;
-  const month = d.toLocaleDateString('en-IN', { month: 'short' });
-  const year = d.getFullYear();
-  return `${month}-${year}`;
-}
-
-/**
  * Normalize a month key that Google Sheets may have auto-parsed into a Date string
  * (e.g., "Sun Nov 01 2026 00:00:00 GMT+0530 (India Standard Time)") back into "Nov-2026".
  *
@@ -220,15 +207,6 @@ export function findTransferPartner(tx, transactions) {
     );
   }
   return null;
-}
-
-/**
- * Generate a unique row ID for Google Sheets synchronization.
- *
- * @returns {string}
- */
-export function generateRowId() {
-  return `row_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 }
 
 const MONTH_ABBRS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];

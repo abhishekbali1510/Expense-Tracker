@@ -1,77 +1,106 @@
 import { useState, useEffect } from 'react';
-import { useApp } from '../../hooks';
-import { BANK_ACCOUNTS, EXPENSE_SECTIONS } from '../../config/constants';
-import { toInputDate, fromInputDate, findMonthForDate, monthKeyToIndex } from '../../utils/helpers';
+import { useData, useUI } from '../../hooks';
+import { BANKS, BANK_KEYS, NO_BANK, getBank } from '../../config/banks';
+import { EXPENSE_SECTIONS } from '../../config/constants';
+import { DEFAULT_BANK, DEFAULT_SECTION } from '../../config/defaults';
+import { usesSavings } from '../../domain/budget';
+import { samePerson } from '../../domain/people';
+import { isSection } from '../../domain/transactions';
+import {
+  toInputDate,
+  fromInputDate,
+  findMonthForDate,
+  findTransferPartner,
+  monthKeyToIndex,
+} from '../../utils/helpers';
+
+// Every "from ➔ to" pair of banks
+const TRANSFER_ROUTES = BANKS.flatMap((from) =>
+  BANKS.filter((to) => to !== from).map((to) => ({
+    from,
+    to,
+    id: `${from.key}_TO_${to.key}`,
+    label: `Self Transfer (${from.key} ➔ ${to.key})`,
+  }))
+);
+
+const findRoute = (from, to) =>
+  TRANSFER_ROUTES.find((r) => r.from === from && r.to === to) ||
+  TRANSFER_ROUTES.find((r) => (from ? r.from === from : r.to === to)) ||
+  TRANSFER_ROUTES[0];
+
+// Route of an existing entry: from this half's bank and flow plus the other half's bank.
+// Legacy single-row transfers stored the source bank as the person.
+function routeOf(tx, transactions) {
+  const bank = getBank(tx.bankAccount);
+  const source = getBank(tx.person);
+  if (source) return findRoute(source, bank);
+  const other = getBank(findTransferPartner(tx, transactions)?.bankAccount);
+  return tx.flow === 'in' ? findRoute(other, bank) : findRoute(bank, other);
+}
+
+const savingsDefault = (bankKey) => (getBank(bankKey)?.p2pUsesSavings ? 'savings' : 'none');
 
 export default function AddEditModal() {
-  const { modalState, closeModal, saveExpense, saveTransfer, deleteExpense, people, addPerson, activeMonth, availableMonths } = useApp();
+  const {
+    transactions,
+    saveExpense,
+    saveTransfer,
+    deleteExpense,
+    people,
+    addPerson,
+    activeMonth,
+    availableMonths,
+  } = useData();
+  const { modalState, closeModal } = useUI();
   const { isOpen, mode, defaultSection, defaultPerson, editingExpense } = modalState;
 
   const [date, setDate] = useState('');
-  const [section, setSection] = useState('essentials');
+  const [section, setSection] = useState(DEFAULT_SECTION);
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState('');
-  const [bankAccount, setBankAccount] = useState('HDFC');
+  const [bankAccount, setBankAccount] = useState(DEFAULT_BANK);
   const [person, setPerson] = useState('');
   const [personError, setPersonError] = useState('');
   const [isCustomPerson, setIsCustomPerson] = useState(false);
   const [customPersonName, setCustomPersonName] = useState('');
   const [flow, setFlow] = useState('out'); // 'in' (received) or 'out' (given)
-  const [transferDir, setTransferDir] = useState('HDFC_TO_SBI'); // 'HDFC_TO_SBI' | 'SBI_TO_HDFC'
+  const [route, setRoute] = useState(TRANSFER_ROUTES[0]);
   const [budgetImpact, setBudgetImpact] = useState('savings'); // 'savings' (default) | 'none'
 
   useEffect(() => {
     if (isOpen) {
       if (mode === 'edit' && editingExpense) {
         setDate(toInputDate(editingExpense.date, editingExpense.month || activeMonth));
-        setSection(editingExpense.section?.toLowerCase() || 'essentials');
+        setSection(editingExpense.section?.toLowerCase() || DEFAULT_SECTION);
         setDescription(editingExpense.description || '');
         setAmount(editingExpense.amount ? String(editingExpense.amount) : '');
-        setBankAccount(editingExpense.bankAccount || 'HDFC');
+        setBankAccount(editingExpense.bankAccount || DEFAULT_BANK);
         setPerson(editingExpense.person || defaultPerson || people[0] || '');
         setFlow(editingExpense.flow || 'out');
         setIsCustomPerson(false);
         setPersonError('');
 
-        const defaultImp = editingExpense.budgetImpact
-          ? editingExpense.budgetImpact
-          : editingExpense.section?.toLowerCase() === 'p2p' &&
-            editingExpense.description !== 'Previous / Opening Balance' &&
-            String(editingExpense.bankAccount || '').toUpperCase() === 'HDFC'
-          ? 'savings'
-          : 'none';
-        setBudgetImpact(defaultImp);
-
-        // Direction of an existing transfer: from this half's bank and flow
-        // (out of HDFC / into SBI = HDFC ➔ SBI), with the legacy single-row format as fallback
-        const bank = String(editingExpense.bankAccount || '').toUpperCase();
-        if (editingExpense.bankAccount === 'SBI' && editingExpense.person === 'HDFC') {
-          setTransferDir('HDFC_TO_SBI');
-        } else if (editingExpense.bankAccount === 'HDFC' && editingExpense.person === 'SBI') {
-          setTransferDir('SBI_TO_HDFC');
-        } else if (bank === 'HDFC' || bank === 'SBI') {
-          const fromBank = editingExpense.flow === 'in' ? (bank === 'HDFC' ? 'SBI' : 'HDFC') : bank;
-          setTransferDir(fromBank === 'HDFC' ? 'HDFC_TO_SBI' : 'SBI_TO_HDFC');
-        } else {
-          setTransferDir('HDFC_TO_SBI');
-        }
+        setBudgetImpact(
+          editingExpense.budgetImpact ||
+            (isSection(editingExpense, 'p2p') && usesSavings(editingExpense) ? 'savings' : 'none')
+        );
+        setRoute(routeOf(editingExpense, transactions));
       } else {
-        const initialSec = defaultSection?.toLowerCase() || 'essentials';
+        const initialSec = defaultSection?.toLowerCase() || DEFAULT_SECTION;
         setDate(toInputDate(new Date(), activeMonth));
         setSection(initialSec);
-        setDescription(initialSec === 'transfer' ? 'Self Transfer (HDFC ➔ SBI)' : '');
+        setDescription(initialSec === 'transfer' ? TRANSFER_ROUTES[0].label : '');
         setAmount('');
-        setBankAccount('HDFC');
+        setBankAccount(DEFAULT_BANK);
         // Preselect the requested person only if they exist, so the dropdown always shows
         // the person that will actually be saved
-        const knownDefault = people.find(
-          (p) => p.toLowerCase() === String(defaultPerson || '').trim().toLowerCase()
-        );
+        const knownDefault = people.find((p) => samePerson(p, defaultPerson));
         setPerson(knownDefault || people[0] || '');
         setPersonError('');
         setFlow('out');
-        setTransferDir('HDFC_TO_SBI');
-        setBudgetImpact('savings');
+        setRoute(TRANSFER_ROUTES[0]);
+        setBudgetImpact(savingsDefault(DEFAULT_BANK));
         setIsCustomPerson(false);
       }
     }
@@ -95,17 +124,18 @@ export default function AddEditModal() {
     if (!amount || Number(amount) <= 0) return;
 
     if (section === 'transfer') {
-      const fromBank = transferDir === 'HDFC_TO_SBI' ? 'HDFC' : 'SBI';
-      const toBank = transferDir === 'HDFC_TO_SBI' ? 'SBI' : 'HDFC';
-      saveTransfer({
-        date: fromInputDate(date),
-        month: targetMonth,
-        fromBank,
-        toBank,
-        amount: Math.abs(Number(amount)),
-        description:
-          description.trim() || `Self Transfer: ${fromBank} ➔ ${toBank}`,
-      });
+      saveTransfer(
+        {
+          date: fromInputDate(date),
+          month: targetMonth,
+          fromBank: route.from.key,
+          toBank: route.to.key,
+          amount: Math.abs(Number(amount)),
+          description,
+        },
+        editingExpense
+      );
+      closeModal();
       return;
     }
 
@@ -122,23 +152,28 @@ export default function AddEditModal() {
       if (isCustomPerson) addPerson(finalPerson);
     }
 
-    saveExpense({
-      date: fromInputDate(date),
-      month: targetMonth,
-      section: section.toLowerCase(),
-      description: description.trim() || (section === 'p2p' ? `${finalPerson} transfer` : 'Expense'),
-      amount: Math.abs(Number(amount)),
-      bankAccount,
-      flow,
-      ...(section === 'p2p'
-        ? {
-            person: finalPerson,
-            budgetImpact: bankAccount === 'HDFC' ? budgetImpact : 'none',
-          }
-        : {}),
-    });
+    saveExpense(
+      {
+        date: fromInputDate(date),
+        month: targetMonth,
+        section: section.toLowerCase(),
+        description: description.trim() || (section === 'p2p' ? `${finalPerson} transfer` : 'Expense'),
+        amount: Math.abs(Number(amount)),
+        bankAccount,
+        flow,
+        ...(section === 'p2p'
+          ? {
+              person: finalPerson,
+              budgetImpact: getBank(bankAccount)?.p2pUsesSavings ? budgetImpact : 'none',
+            }
+          : {}),
+      },
+      editingExpense
+    );
+    closeModal();
   };
 
+  const bank = getBank(bankAccount);
   const isEditing = mode === 'edit' && editingExpense;
 
   return (
@@ -209,11 +244,7 @@ export default function AddEditModal() {
                       setSection(sec.key);
                       if (sec.key === 'transfer') {
                         if (!description || description.startsWith('Self Transfer')) {
-                          setDescription(
-                            transferDir === 'HDFC_TO_SBI'
-                              ? 'Self Transfer (HDFC ➔ SBI)'
-                              : 'Self Transfer (SBI ➔ HDFC)'
-                          );
+                          setDescription(route.label);
                         }
                       }
                     }}
@@ -237,43 +268,28 @@ export default function AddEditModal() {
                 Transfer Direction
               </label>
               <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTransferDir('HDFC_TO_SBI');
-                    setDescription('Self Transfer (HDFC ➔ SBI)');
-                  }}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-bold transition ${
-                    transferDir === 'HDFC_TO_SBI'
-                      ? 'bg-sky-500 text-slate-950 shadow-md ring-2 ring-sky-400'
-                      : 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  <span className="text-blue-500 font-black">HDFC</span>
-                  <span>➔</span>
-                  <span className="text-cyan-500 font-black">SBI</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTransferDir('SBI_TO_HDFC');
-                    setDescription('Self Transfer (SBI ➔ HDFC)');
-                  }}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-bold transition ${
-                    transferDir === 'SBI_TO_HDFC'
-                      ? 'bg-sky-500 text-slate-950 shadow-md ring-2 ring-sky-400'
-                      : 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  <span className="text-cyan-500 font-black">SBI</span>
-                  <span>➔</span>
-                  <span className="text-blue-500 font-black">HDFC</span>
-                </button>
+                {TRANSFER_ROUTES.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => {
+                      setRoute(r);
+                      setDescription(r.label);
+                    }}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-bold transition ${
+                      route === r
+                        ? 'bg-sky-500 text-slate-950 shadow-md ring-2 ring-sky-400'
+                        : 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <span className={`font-black ${route === r ? '' : r.from.colors.text}`}>{r.from.key}</span>
+                    <span>➔</span>
+                    <span className={`font-black ${route === r ? '' : r.to.colors.text}`}>{r.to.key}</span>
+                  </button>
+                ))}
               </div>
               <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                {transferDir === 'HDFC_TO_SBI'
-                  ? 'Debits HDFC and credits SBI. Budget categories remain untouched.'
-                  : 'Debits SBI and credits HDFC. Budget categories remain untouched.'}
+                Debits {route.from.key} and credits {route.to.key}. Budget categories remain untouched.
               </p>
             </div>
           ) : (
@@ -367,16 +383,16 @@ export default function AddEditModal() {
                     Budget Impact
                   </label>
                   <span className="text-[9px] font-medium text-slate-500 dark:text-slate-400">
-                    {bankAccount === 'HDFC'
+                    {bank?.p2pUsesSavings
                       ? budgetImpact === 'savings'
-                        ? 'Debits / Credits HDFC Savings'
+                        ? `Debits / Credits ${bank.key} Savings`
                         : 'Pure bank cashflow only'
-                      : bankAccount === 'None'
+                      : bankAccount === NO_BANK
                       ? 'No bank or budget impact'
-                      : 'SBI Daily UPI (No savings impact)'}
+                      : `${bankAccount} (No savings impact)`}
                   </span>
                 </div>
-                {bankAccount === 'HDFC' ? (
+                {bank?.p2pUsesSavings ? (
                   <div className="mt-1 grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
@@ -388,7 +404,7 @@ export default function AddEditModal() {
                       }`}
                     >
                       <span>🏦</span>
-                      <span>HDFC Savings (Default)</span>
+                      <span>{bank.key} Savings (Default)</span>
                     </button>
                     <button
                       type="button"
@@ -403,15 +419,15 @@ export default function AddEditModal() {
                       <span>None (Pure Cash)</span>
                     </button>
                   </div>
-                ) : bankAccount === 'None' ? (
+                ) : bankAccount === NO_BANK ? (
                   <div className="mt-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[10px] text-amber-700 dark:text-amber-400 flex items-center gap-1.5">
                     <span>💡</span>
-                    <span>Off-the-books: Updates person's balance only without touching SBI or HDFC.</span>
+                    <span>Off-the-books: Updates person's balance only without touching any bank.</span>
                   </div>
                 ) : (
                   <div className="mt-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900/60 px-2.5 py-1.5 text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                     <span>ℹ️</span>
-                    <span>SBI is your daily UPI account — P2P does not touch HDFC Savings.</span>
+                    <span>P2P from {bankAccount} does not touch your Savings budget.</span>
                   </div>
                 )}
               </div>
@@ -467,14 +483,14 @@ export default function AddEditModal() {
                   Bank Account
                 </label>
                 <div className="mt-0.5 flex gap-1.5">
-                  {(section === 'p2p' ? ['HDFC', 'SBI', 'None'] : BANK_ACCOUNTS).map((b) => (
+                  {(section === 'p2p' ? [...BANK_KEYS, NO_BANK] : [...BANK_KEYS].reverse()).map((b) => (
                     <button
                       key={b}
                       type="button"
                       onClick={() => {
                         setBankAccount(b);
                         if (section === 'p2p') {
-                          setBudgetImpact(b === 'HDFC' ? 'savings' : 'none');
+                          setBudgetImpact(savingsDefault(b));
                         }
                       }}
                       className={`flex-1 rounded-xl py-1.5 text-xs font-bold transition ${
@@ -483,7 +499,7 @@ export default function AddEditModal() {
                           : 'border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300'
                       }`}
                     >
-                      {b === 'None' ? 'None (Cash)' : b}
+                      {b === NO_BANK ? 'None (Cash)' : b}
                     </button>
                   ))}
                 </div>
@@ -511,7 +527,10 @@ export default function AddEditModal() {
             {isEditing ? (
               <button
                 type="button"
-                onClick={() => deleteExpense(editingExpense.id)}
+                onClick={() => {
+                  deleteExpense(editingExpense.id);
+                  closeModal();
+                }}
                 className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 transition"
               >
                 Delete

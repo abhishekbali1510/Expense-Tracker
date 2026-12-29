@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useApp } from '../../hooks';
+import { useSync } from '../../hooks';
 
 /**
  * Shown instead of the app content when the backend requires an access key and this
@@ -7,7 +7,7 @@ import { useApp } from '../../hooks';
  * is saved (localStorage), and is never part of the deployed bundle.
  */
 export default function AccessGate() {
-  const { unlock, pendingCount } = useApp();
+  const { unlock, pendingCount } = useSync();
   const [key, setKey] = useState('');
   const [error, setError] = useState('');
   const [isChecking, setIsChecking] = useState(false);
